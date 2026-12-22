@@ -38,6 +38,51 @@ def test_backcalc_roundtrip():
     print("back-calculation round trip ok")
 
 
+def test_forward_equal_piles_total_100():
+    m = mats_sample(); m["CA3"] = dict(m["CA2"]); m["FA2"] = dict(m["FA1"])
+    for cuw in range(95, 121):
+        for ca in ({"CA1": 20, "CA2": 40, "CA3": 40}, {"CA1": 50, "CA2": 50}, {"CA1": 34, "CA2": 33, "CA3": 33}):
+            fw = B.forward_blend(m, cuw, ca, {"FA1": 50, "FA2": 50}, 6.0, f2_pct=1.5, conv=1000)
+            assert abs(sum(fw["pct"].values()) - 100) < 1e-6, fw["pct"]
+    print("equal piles total 100")
+
+
+def test_dust_target():
+    m = mats_sample()
+    for t in (6, 8, 10):
+        fw = B.forward_blend(m, 115, {"CA1": 60, "CA2": 40}, {"FA1": 100}, t, f2_pct=1.0, conv=1000)
+        assert abs(B.blend_gradation(m, fw["pct"])[0.075] - t) <= 0.11, (t, fw)
+    # lime alone passes the target: no Filler 1, and the blend says where it lands
+    fw = B.forward_blend(m, 105, {"CA1": 60, "CA2": 40}, {"FA1": 100}, 3.0, f2_pct=2.0, conv=1000)
+    assert fw["pct"]["F1"] == 0 and fw["dust"] > 3
+    print("dust target met")
+
+
+def test_pile_checks_allow_whole_number_rounding():
+    m = mats_sample()
+    assert not B.pile_checks(m["CA1"], "CA", 1000)
+    g = dict(m["CA1"]["grad"]); g.update({"1.18": 3, "0.6": 2, "0.3": 2, "0.15": 2, "0.075": 2.4})
+    assert not B.pile_checks(dict(m["CA1"], grad=g), "CA", 1000)          # 2 on the #100, 2.4 on the #200
+    g["0.075"] = 3.4
+    assert [c["key"] for c in B.pile_checks(dict(m["CA1"], grad=g), "CA", 1000)] == ["0.075"]
+    g = dict(m["CA1"]["grad"]); g["4.75"] = 80
+    assert [c["key"] for c in B.pile_checks(dict(m["CA1"], grad=g), "CA", 1000)] == ["4.75"]
+    assert B.pile_checks(dict(m["CA1"], gsb=27.05), "CA", 1000)[0]["key"] == "gsb"
+    assert B.pile_checks(dict(m["CA1"], luw=1580, ruw=1430), "CA", 1000)[0]["key"] == "luw"
+    print("pile checks ok")
+
+
+def test_lab_checks():
+    mix = {"materials": mats_sample(), "settings": {"gb": 1.03}, "targets": {"vma": 17.0, "va": 3.5}, "trials": []}
+    def go(**kw):
+        res = {"pb": 6.2, "gmb": [2.390, 2.396], "gmm": [2.470, 2.474], **kw}
+        return B.trial_results(mix, {"pct": {"CA1": 45, "CA2": 25, "FA1": 18, "F1": 11, "F2": 1}, "results": res}, 12.5)["volumetrics"]
+    assert not go()["checks"]
+    assert go(gmm=[2.37])["bad"] and go(gmb=[23.9])["bad"] and go(pb=62)["bad"]
+    v = go(gmm=[2.470, 2.44]); assert v["checks"] and not v["bad"]
+    print("lab checks ok")
+
+
 def test_prediction_direction():
     ref = {"volumetrics": {"vma": 16.0, "va": 3.0, "pb": 6.0, "pba": 0.4}, "ratios": {"pct_pcs": 24.0, "CA": 0.40, "FAc": 0.70, "FAf": 0.75}, "abs": 1.0}
     new = {"ratios": {"pct_pcs": 22.0, "CA": 0.40, "FAc": 0.70, "FAf": 0.75}, "abs": 1.0, "gsb": 2.7, "gca": 2.7}
@@ -60,5 +105,5 @@ def test_suggest_runs_and_respects_limits():
 
 
 if __name__ == "__main__":
-    test_forward_totals_100(); test_backcalc_roundtrip(); test_prediction_direction(); test_suggest_runs_and_respects_limits()
+    test_forward_totals_100(); test_forward_equal_piles_total_100(); test_dust_target(); test_pile_checks_allow_whole_number_rounding(); test_lab_checks(); test_backcalc_roundtrip(); test_prediction_direction(); test_suggest_runs_and_respects_limits()
     print("all checks passed")

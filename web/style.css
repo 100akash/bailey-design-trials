@@ -570,3 +570,9 @@ details.fold[open] > .foldbody { margin-top: 8px; }
 .fgrid.labgrid { align-items: end; }
 .fgrid.labgrid .f > span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 p.calcnote { margin: 8px 0 0; text-align: right; }
+
+/* input checks */
+.notice.check { display: block; margin: 0 0 14px; }
+.gridwrap + .row + #mat-notes .notice.check { margin-top: 12px; }
+table.grid input.slip { border-color: var(--bad); background: var(--bad-soft); }
+.chips5 .warnline { grid-column: 1 / -1; flex-basis: 100%; }

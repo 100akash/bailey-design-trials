@@ -181,6 +181,16 @@ function stockMissing() {
   });
   return msg;
 }
+// Typing slips the engine found: [{ slot, key, text }]
+function stockChecks() {
+  return usedSlots().flatMap((s) => (S.an?.materials?.[s]?.checks || []).map((c) => ({ slot: s, key: c.key, text: `${matName(s)}: ${c.text}` })));
+}
+const cellPath = (c) => /^[\d.]+$/.test(c.key) ? ["materials", c.slot, "grad", c.key] : ["materials", c.slot, c.key];
+const labChecks = (id) => anTrial(id)?.volumetrics?.checks || [];
+const badLab = (id) => !!anTrial(id)?.volumetrics?.bad;
+function checkNotice(items, title) {
+  return items.length ? h("div", { class: "notice check", role: "status" }, h("b", {}, title), h("ul", {}, items.map((c) => h("li", {}, c.text)))) : null;
+}
 const VMA_MIN = { sma: { all: 17.0, src: "AASHTO M 325" }, dense: { 37.5: 11, 25: 12, 19: 13, 12.5: 14, 9.5: 15, 4.75: 16, src: "AASHTO M 323" } };
 function typicalVMA() {
   const fs = spec();
@@ -427,12 +437,12 @@ function tabNote(k) {
 }
 function stepState(k) {
   const tg = S.mix.targets || {}, T = S.mix.trials || [];
-  if (k === "stockpiles") return readySlots().length >= 2 && !stockMissing().length ? "done" : readySlots().length ? "attn" : "todo";
+  if (k === "stockpiles") return readySlots().length >= 2 && !stockMissing().length ? (stockChecks().length ? "attn" : "done") : readySlots().length ? "attn" : "todo";
   if (k === "criteria") return num(tg.vma) != null && num(tg.va) != null ? "done" : "todo";
   if (k === "trials") {
     if (!T.length) return "todo";
     const last = testedAn().pop();
-    if (T.some((t) => !isTested(t.id))) return "attn";
+    if (T.some((t) => !isTested(t.id) || badLab(t.id))) return "attn";
     return last && onTarget(last.volumetrics) ? "done" : "attn";
   }
   return testedAn().length >= 2 ? "done" : "todo";
@@ -454,6 +464,8 @@ function nextStep() {
   if (readySlots().length < 2) return ["Add at least two stockpiles with a gradation and Gsb.", "Go to Stockpiles", go("stockpiles")];
   const miss = stockMissing();
   if (miss.length) return [`Finish the stockpile data. ${miss[0]}${miss.length > 1 ? ` (and ${miss.length - 1} more)` : ""}`, "Go to Stockpiles", go("stockpiles")];
+  const slips = stockChecks();
+  if (slips.length) return [`Check the stockpile data. ${slips[0].text}${slips.length > 1 ? ` (and ${slips.length - 1} more)` : ""}`, "Show in Stockpiles", () => { S.tab = "stockpiles"; render(); setTimeout(() => $("#mat-grid input.slip")?.focus(), 60); }];
   if (num(tg.vma) == null || num(tg.va) == null) return ["Set the VMA and air-void targets, and check the mix type and NMAS.", "Go to Criteria", go("criteria")];
   if (!T.length) return ["Make Trial 1: generate it from Bailey inputs or enter a blend you have.", "Start Trial 1", go("trials", null)];
   const pend = T.find((t) => !isTested(t.id));
@@ -461,6 +473,8 @@ function nextStep() {
     if (Math.abs(pctSum(pend.pct) - 100) > 0.05) return [`Finish the blend for ${pend.label}. It totals ${fmt(pctSum(pend.pct), 1)}%.`, `Open ${pend.label}`, go("trials", pend.id, "blend")];
     return [`Mix and test ${pend.label}, then enter its Pb, Gmb and Gmm.`, `Enter ${pend.label} lab results`, go("trials", pend.id, "lab")];
   }
+  const wrong = T.find((t) => badLab(t.id));
+  if (wrong) return [`Check the lab values of ${wrong.label}. ${labChecks(wrong.id).find((c) => c.hard).text}`, `Open ${wrong.label} lab results`, go("trials", wrong.id, "lab")];
   const last = testedAn().pop(), v = last.volumetrics, lt = trialById(last.id);
   if (onTarget(v)) return [`${lt.label} meets the VMA and air-void targets. Check the VCA and gradation, then compare the trials.`, "Go to Compare", go("compare")];
   if (Math.abs(v.vma - tg.vma) <= tolVMA()) return [`VMA is on target in ${lt.label}. Keep the blend and tune the binder for ${fmt(tg.va, 1)}% air voids.`, "Plan a binder-only trial", () => { S.tab = "trials"; planNext(last.id, true); }];
@@ -666,9 +680,13 @@ function renderStockpiles(page) {
         c.title = `PCS ${pcs} mm. Coarse piles pass less than 50%.`;
       } else c.textContent = pcs ? "-" : "set NMAS";
     });
+    const slips = stockChecks();
+    $$("#mat-grid input.slip").forEach((i) => { i.classList.remove("slip"); i.title = ""; });
+    slips.forEach((c) => { const i = $$("#mat-grid input").find((x) => x.dataset.path === JSON.stringify(cellPath(c))); if (i) { i.classList.add("slip"); i.title = c.text; } });
     const notes = $("#mat-notes");
     if (notes) {
       notes.innerHTML = "";
+      const cn = checkNotice(slips, "Check these values"); if (cn) notes.append(cn);
       const msg = stockMissing();
       if (msg.length) notes.append(h("div", { class: "notice" }, h("b", {}, "Still needed"), h("ul", {}, msg.map((x) => h("li", {}, x)))));
     }
@@ -1324,10 +1342,10 @@ function baileyInputsBlock(t) {
       note ? h("span", { class: "n" }, note) : null);
   };
   const box = h("section", { class: "card" }, h("h2", {}, "Your blend, from Bailey inputs"),
-    h("p", { class: "hint" }, `Set the coarse unit weight and how the piles share each fraction by volume. ${(S.mix.materials.F1?.name || "").trim() ? matName("F1") + " is set to hit the #200 target." : "Add a filler as Filler 1 to control the #200."} The same steps as the Bailey volume blending sheet, done live.`));
+    h("p", { class: "hint" }, `Set the coarse unit weight and how the piles share each fraction by volume. ${(S.mix.materials.F1?.name || "").trim() ? matName("F1") + " is set to hit the #200 target." : "Add a filler as Filler 1 to control the #200."} The steps follow the Bailey volume blending sheet, done live.`));
   box.append(h("div", { class: "bigrid" },
     field(`Coarse unit weight, ${ti.uw_label.replace("CA ", "")}`, () => bi.cuw, (v) => (bi.cuw = v), 1, `typical ${ti.uw_range[0]} to ${ti.uw_range[1]}`),
-    field("Passing #200 target, %", () => bi.dust, (v) => (bi.dust = v), 0.5, "set by Filler 1"),
+    field("Passing #200 target, %", () => bi.dust, (v) => (bi.dust = v), 0.5, "met with Filler 1"),
     (S.mix.materials.F2?.name || "").trim() ? field(`${matName("F2")}, % fixed`, () => bi.f2, (v) => (bi.f2 = v), 0.5, "Filler 2") : null));
   const split = (arr, key, title) => h("div", { class: "split" }, h("div", { class: "l" }, title),
     arr.map((s) => field(matName(s), () => bi[key][s] ?? 0, (v) => (bi[key][s] = v), 5, null)),
@@ -1338,6 +1356,12 @@ function baileyInputsBlock(t) {
   box.append(h("div", { class: "l", style: "margin-top:14px" }, "Resulting blend, % by mass"), res);
   box.append(h("p", { class: "hint" }, "Switch to Stockpile % to fine-tune pile by pile. The blend carries over."));
   return box;
+}
+// Why the finished blend is not at the #200 target, in one sentence
+function dustMiss(b, target) {
+  if (target == null || Math.abs(b.dust - target) <= 0.15) return null;
+  if (b.dust > target) return `The blend passes ${fmt(b.dust, 1)}% on the #200, above your ${fmt(target, 1)}% target, with no ${matName("F1")} added. The dust comes from the other piles.`;
+  return `The blend passes ${fmt(b.dust, 1)}% on the #200, below your ${fmt(target, 1)}% target. ${(S.mix.materials.F1?.name || "").trim() ? "Filler 1 cannot supply more." : "Add a Filler 1 to raise it."}`;
 }
 async function runForward(t) {
   clearTimeout(runForward._t);
@@ -1351,7 +1375,9 @@ async function runForward(t) {
       const r = await api("/api/forward", { mix: S.mix, cuw: bi.cuw, ca_vol: bi.ca_vol, fa_vol: bi.fa_vol, dust: bi.dust ?? 0, f2: bi.f2 || 0, nmas: S.an?.nmas || num(S.mix.settings.nmas_override) || 12.5 });
       readySlots().forEach((s) => (t.pct[s] = num(r.blend.pct[s]) || 0));
       if (out) { out.innerHTML = ""; readySlots().forEach((s) => out.append(h("div", { class: "chip5" }, h("i", { style: `background:${slotColor(s)}` }), h("span", {}, matName(s)), h("b", {}, fmt(t.pct[s], 1)))));
-        out.append(h("div", { class: "chip5 note" }, h("span", {}, "Coarse volume"), h("b", {}, fmt(r.blend.vol_ca, 1) + "%"))); }
+        out.append(h("div", { class: "chip5 note" }, h("span", {}, "Coarse volume"), h("b", {}, fmt(r.blend.vol_ca, 1) + "%")),
+          h("div", { class: "chip5 note" }, h("span", {}, "Passing #200"), h("b", {}, fmt(r.blend.dust, 1) + "%")));
+        const miss = dustMiss(r.blend, num(bi.dust)); if (miss) out.append(h("div", { class: "warnline" }, miss)); }
       scheduleSave(); liveUpdate(t, true);
     } catch (e) { if (out) { out.innerHTML = ""; out.append(h("div", { class: "warnline" }, e.message)); } }
   }, 150);
@@ -1518,7 +1544,7 @@ function labOf(t) {
 }
 function renderLab(body, side, t) {
   const L = labOf(t), idx = S.mix.trials.indexOf(t), R = ["trials", idx, "results"];
-  body.append(h("p", { class: "intro" }, "What you measured for this trial. The results update as you type."));
+  body.append(h("p", { class: "intro" }, "What you measured for this trial. The results update as you type."), h("div", { id: "lab-checks" }));
   body.append(h("section", { class: "card" }, h("h2", {}, "Mix and compaction"),
     h("div", { class: "fgrid four labgrid" },
       h("label", { class: "f" }, h("span", {}, "Binder content Pb, %"), numInput(R.concat("pb"))),
@@ -1550,6 +1576,7 @@ function renderLab(body, side, t) {
       t.results.gmm.length > 1 ? h("button", { class: "btn link", onclick: () => { t.results.gmm.pop(); changed({ now: true }); render(); } }, "Remove last") : null)));
   body.append(optCard);
   const upd = () => {
+    const lc = $("#lab-checks"); if (lc) { lc.innerHTML = ""; const n = checkNotice(labChecks(t.id), "Check these values"); if (n) lc.append(n); }
     const vc = $("#vcadrc-calc");
     if (vc) {
       const gca = anTrial(t.id)?.gca, dr = num(t.results?.druw), gw = S.an?.conv === 62.4 ? 62.3 : 998;
@@ -1584,6 +1611,8 @@ function renderResults(body, side, t) {
   const kp = [["VMA", fmt(v.vma, 1) + "%", vo[0], vo[1]], ["Air voids", fmt(v.va, 1) + "%", ao[0], ao[1]], ["VFA", fmt(v.vfa, 1) + "%", (tg.vfa?.[0] != null || tg.vfa?.[1] != null) ? `limits ${tg.vfa?.[0] ?? "..."} to ${tg.vfa?.[1] ?? "..."}` : "no limit set", "plain"],
     ["Binder, Pb", fmt(v.pb, 1) + "%", spec()?.pb ? `${spec().label}: ${spec().pb[0]} to ${spec().pb[1]}%` : `effective ${fmt(v.pbe, 2)}%, absorbed ${fmt(v.pba, 2)}%`,
       spec()?.pb ? (v.pb >= spec().pb[0] - 1e-9 && v.pb <= spec().pb[1] + 1e-9 ? "ok" : "off") : "plain"]];
+  const lc = checkNotice(labChecks(t.id), v.bad ? "These results cannot be right" : "Check these values");
+  if (lc) { lc.append(h("button", { class: "btn small", style: "margin-top:10px", onclick: () => { S.sub = "lab"; render(); } }, "Open Lab results")); body.append(lc); }
   body.append(h("div", { class: "kpis four" }, kp.map(([k, val, n, c]) => h("div", { class: "kpi" }, h("span", { class: "k" }, k), h("b", {}, val), h("span", { class: "n " + c }, n)))));
   body.append(moreVolumetrics(a));
   const e = a.prediction_error;
@@ -1602,6 +1631,7 @@ function renderResults(body, side, t) {
   if (w) body.append(h("section", { class: "card" }, h("h2", {}, "Gradation checks"), w));
   const vt = num(tg.vma), onV = vt != null && Math.abs(v.vma - vt) <= tolVMA();
   const nxt = (S.mix.trials.length + 1);
+  if (v.bad) { renderTrialSide(side, t); const rb = () => render(); rb.isRender = true; S.refresh = rb; return; }
   body.append(h("section", { class: "next" }, h("div", { class: "grow" }, h("h2", {}, onV ? "VMA is on target: tune the binder" : `Next: plan Trial ${nxt}`),
     h("p", {}, vt == null ? "Set a VMA target in Criteria so the tool knows where to aim." :
       onV ? `VMA is within ±${tolVMA()} of ${fmt(vt, 1)}. Keep this blend and change the binder to reach ${fmt(tg.va, 1)}% air voids.` :

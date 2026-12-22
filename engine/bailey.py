@@ -368,16 +368,17 @@ def _push_residual(vals: dict, keys):
         return vals
     r = 100 - sum(vals[k] for k in keys)
     mx = max(vals[k] for k in keys)
-    for k in keys:
-        if vals[k] == mx:
-            vals[k] = vals[k] + r
+    k = next(k for k in keys if vals[k] == mx)  # one pile only, so equal piles still total 100
+    vals[k] = xround(vals[k] + r, 6)
     return vals
 
 
 def forward_blend(materials, cuw_pct, ca_vol, fa_vol, dust_target, f2_pct=0.0,
                   conv=1000.0, mix="sma", fa_uw_pct=100.0, rounded=True, pcs=2.36):
     """Bailey volume blend for SMA, steps 1-9. ca_vol/fa_vol: dict slot->% volume.
-    F1 is the adjustable filler (like MF), F2 a fixed % (like lime).
+    F1 is the adjustable filler (like MF), F2 a fixed % (like lime). Fillers replace fine aggregate.
+    F1 is solved so the finished blend lands on the #200 target, counting the dust in the fine
+    aggregate that the filler replaces. (The hand method takes one step and lands a little low.)
     Returns dict slot->% by mass. rounded=False gives the smooth version."""
     R = (lambda x, n: xround(x, n)) if rounded else (lambda x, n: x)
     pcs_i = None
@@ -413,21 +414,27 @@ def forward_blend(materials, cuw_pct, ca_vol, fa_vol, dust_target, f2_pct=0.0,
         G = _push_residual(G, list(G))
     dust = sum(G[s] / 100 * gp[s][i200] for s in CA + FA)
     f1 = nm.get("F1") if material_ready(nm.get("F1")) else None
-    f1_200 = grad_list(f1)[i200] if f1 else 0
-    need = 0.0 if (not f1_200 or dust > dust_target) else R((dust_target - dust) / (f1_200 / 100), 1)
+    f2 = nm.get("F2") if material_ready(nm.get("F2")) else None
+    p1 = grad_list(f1)[i200] if f1 else 0
+    p2 = grad_list(f2)[i200] if f2 else 0
     sfa = sum(G[s] for s in FA)
+    d_ca = sum(G[s] / 100 * gp[s][i200] for s in CA)
+    d_fa = sum(G[s] / 100 * gp[s][i200] for s in FA)
+    base = d_ca + d_fa * (1 - f2_pct / sfa) + f2_pct / 100 * p2  # #200 with F2 in and no F1
+    gain = p1 / 100 - d_fa / sfa                                  # #200 gained per 1% F1
+    add = 0.0
+    if f1 and gain > 0 and dust_target > base:
+        add = R(min((dust_target - base) / gain, max(sfa - f2_pct, 0.0)), 1)
     out = {s: G[s] for s in CA}
     for s in FA:
-        if need > f2_pct:
-            out[s] = R(G[s] - G[s] / sfa * need, 1)
-        else:
-            out[s] = R(G[s] - G[s] / sfa * need - G[s] / sfa * f2_pct, 1)
-    out["F1"] = R(need - f2_pct if need >= f2_pct else need, 1)
+        out[s] = R(G[s] - G[s] / sfa * (add + f2_pct), 1)
+    out["F1"] = add
     out["F2"] = f2_pct
     if rounded:
         out = _push_residual(out, list(out))
+    got = sum(out[s] / 100 * gp[s][i200] for s in CA + FA) + out["F1"] / 100 * p1 + f2_pct / 100 * p2
     return {"pct": out, "ca_voids": voids, "vol_ca": R(100 - voids, 1), "vol_fa": voids,
-            "f1_needed": need, "dust_before_filler": dust}
+            "f1_needed": add + f2_pct, "dust_before_filler": dust, "dust_without_f1": base, "dust": got}
 
 
 # ---------------------------------------------------------------- back-calculation
@@ -531,6 +538,73 @@ def vca_break(mix, nmas, cs):
     return (s, v if s is not None else "pcs") if s is not None else (cs["coarse_pcs"], "pcs")
 
 
+# ---------------------------------------------------------------- input checks
+def _whole(v):
+    return abs(v - round(v)) < 1e-9
+
+
+def pile_checks(m, kind, conv):
+    """Typing slips in one stockpile. Returns [{"key", "text"}], key being a sieve or a property.
+    Many labs round every sieve to a whole number except the #200, so 2 on the #100 and 2.4 on the
+    #200 is normal: a whole number next to a decimal gets half a percent of room."""
+    out = []
+    g = m.get("grad") or {}
+    seq = [(s, num(g.get(str(s)) if g.get(str(s)) is not None else g.get(f"{s:g}"))) for s in SIEVES]
+    seq = [(s, v) for s, v in seq if v is not None]
+    for s, v in seq:
+        if v < 0 or v > 100:
+            out.append({"key": str(s), "text": f"{v:g}% passing on {s:g} mm is outside 0 to 100."})
+    for (s0, v0), (s1, v1) in zip(seq, seq[1:]):
+        room = 0.1 + (0.5 if _whole(v0) != _whole(v1) else 0.0)
+        if v1 - v0 > room + 1e-9:
+            out.append({"key": str(s1), "text": f"{v1:g}% passes {s1:g} mm but only {v0:g}% passes {s0:g} mm. A smaller sieve cannot pass more."})
+    gsb, ab = num(m.get("gsb")), num(m.get("abs"))
+    if gsb is not None and not 1.8 <= gsb <= 4.0:
+        out.append({"key": "gsb", "text": f"Gsb {gsb:g} is outside 1.8 to 4.0."})
+    if ab is not None and not 0 <= ab <= 12:
+        out.append({"key": "abs", "text": f"Water absorption {ab:g}% is outside 0 to 12."})
+    if kind != "F":
+        lu, ru = num(m.get("luw")), num(m.get("ruw"))
+        if lu and ru and lu >= ru:
+            out.append({"key": "luw", "text": f"Loose unit weight {lu:g} is not below the rodded unit weight {ru:g}. They may be swapped."})
+        if gsb and 1.8 <= gsb <= 4.0:
+            for k, lab_, uw in (("luw", "Loose", lu), ("ruw", "Rodded", ru)):
+                if uw and not 15 <= 100 * (1 - uw / (gsb * conv)) <= 65:
+                    out.append({"key": k, "text": f"{lab_} unit weight {uw:g} gives {100 * (1 - uw / (gsb * conv)):.0f}% voids. Check the value and its unit."})
+    return out
+
+
+def lab_checks(res, vol, ab):
+    """Lab values that cannot be right. "hard" means the volumetrics cannot be used to plan a trial."""
+    out = []
+
+    def add(text, hard=True):
+        out.append({"text": text, "hard": hard})
+    pb, gmb, gmm = vol.get("pb"), vol.get("gmb"), vol.get("gmm")
+    if pb is not None and not 1 <= pb <= 15:
+        add(f"Binder content {pb:g}% is outside 1 to 15%.")
+    for k, lab_ in (("gmb", "Gmb"), ("gmm", "Gmm")):
+        for v in [num(x) for x in (res.get(k) or [])]:
+            if v is not None and not 1.5 <= v <= 3.5:
+                add(f"{lab_} {v:g} is outside 1.5 to 3.5.")
+    if gmb and gmm and gmb > gmm:
+        add(f"Gmb {gmb:.3f} is above Gmm {gmm:.3f}, so the air voids are negative. One of them is wrong.")
+    if gmm and not out:
+        gl = [x for x in (num(x) for x in (res.get("gmm") or [])) if x]
+        if len(gl) > 1 and max(gl) - min(gl) > 0.03:
+            add(f"The Gmm samples differ by {max(gl) - min(gl):.3f}. Check for a typing slip.", False)
+        gl = [x for x in (num(x) for x in (res.get("gmb") or [])) if x]
+        if len(gl) > 1 and max(gl) - min(gl) > 0.06:
+            add(f"The Gmb specimens differ by {max(gl) - min(gl):.3f}. Check for a typing slip.", False)
+    pba = vol.get("pba")
+    if pba is not None and not any(c["hard"] for c in out):
+        if pba < -0.05:
+            add(f"Absorbed binder is {pba:.2f}%. It cannot be negative, so check Gmm, Pb and the stockpile Gsb values.", pba < -0.3)
+        elif ab is not None and pba > ab + 0.5:
+            add(f"Absorbed binder {pba:.2f}% is well above the water absorption {ab:.2f}%. Check Gmm, Pb and Gsb.", False)
+    return out
+
+
 # ---------------------------------------------------------------- analysis of one blend
 def analyze_blend(mix, pct, nmas=None):
     materials = mix["materials"]
@@ -606,6 +680,8 @@ def trial_results(mix, trial, nmas):
     vcadrc = vcadrc_calc or num(res.get("vcadrc")) or num(mix.get("targets", {}).get("vcadrc"))
     if vcadrc and vol.get("vca_mix") is not None:
         vol["vca_ok"] = vol["vca_mix"] <= vcadrc
+    vol["checks"] = lab_checks(res, vol, a["abs"])
+    vol["bad"] = any(c["hard"] for c in vol["checks"])
     vol["complete"] = all(vol.get(k) is not None for k in ("vma", "va", "pba"))
     # extra volumetrics for the Results screen
     gl = [num(x) for x in (res.get("gmb") or []) if num(x)]
@@ -1009,6 +1085,7 @@ def analyze_mix(mix):
             uw = num(m.get(k))
             if uw and gsb:
                 info[k + "_voids"] = xround(100 * (1 - uw / (gsb * conv)), 1)
+        info["checks"] = pile_checks(m, KIND[s], conv) if m.get("grad") or m.get("gsb") else []
         out["materials"][s] = info
     if nmas:
         out["control"] = control_points(nmas, mt)
@@ -1040,7 +1117,7 @@ def tested_trials(mix, nmas):
             r = trial_results(mix, t, nmas)
         except Exception:
             continue
-        if r["volumetrics"].get("complete"):
+        if r["volumetrics"].get("complete") and not r["volumetrics"].get("bad"):
             r["_id"] = t.get("id")
             r["_label"] = t.get("label") or t.get("id")
             out.append(r)
