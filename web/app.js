@@ -368,7 +368,7 @@ async function saveNow() {
   if (/^Saved/.test($("#savestate")?.textContent || "")) toast(S.meta.web ? "Saved in this browser" : `Saved to ${S.file}`);
 }
 async function save() {
-  if (!S.mix) return;
+  if (!S.mix || S.touring) return;   // the walkthrough works on a copy of the example and never saves
   const ss = $("#savestate");
   try {
     if (ss) ss.textContent = "Saving…";
@@ -380,12 +380,19 @@ async function save() {
 async function analyze() {
   if (!S.mix) return;
   if (S.beforeAnalyze) S.beforeAnalyze();
-  try { S.an = await api("/api/analyze", { mix: S.mix }); }
-  catch (e) { S.an = null; console.error(e); }
+  const m = S.mix; let an = null;
+  try { an = await api("/api/analyze", { mix: m }); }
+  catch (e) { console.error(e); }
+  if (S.mix !== m) return;   // another mix was opened meanwhile
+  S.an = an;
   updateTopbar(); updateTabs();
   if (S.refresh) S.refresh();
 }
-async function analyzeQuiet() { try { S.an = await api("/api/analyze", { mix: S.mix }); } catch (e) { S.an = null; } }
+async function analyzeQuiet() {
+  const m = S.mix; let an = null;
+  try { an = await api("/api/analyze", { mix: m }); } catch (e) { /* shown as no analysis */ }
+  if (S.mix === m) S.an = an;
+}
 
 /* ---------------------------------------------------------------- boot */
 async function boot() {
@@ -396,13 +403,70 @@ async function boot() {
     return;
   }
   document.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); if (S.mix) saveNow(); } });
-  home();
+  await home();
+  if (window.Tour && (/[?&]guide=1/.test(location.search) || !Tour.seen(TOUR_KEY))) startTour();
+}
+
+/* ---------------------------------------------------------------- walkthrough */
+// Runs on a copy of the example mix that is never saved. The user's own mix and page come back at the end.
+const TOUR_KEY = "bdt.guide";
+async function startTour() {
+  if (!window.Tour || !S.meta || Tour.active()) return;
+  clearTimeout(changed._s);
+  if (S.mix) await save();
+  const kept = { ...S }, y = scrollY;
+  const card = (re) => $$("#app .card").find((c) => re.test(c.textContent));
+  const at = (tab, sub) => { S.tab = tab; if (sub) S.sub = sub; render(); };
+  const load = async () => {
+    if (S.touring) return;
+    const f = "Example_SMA_12.5_synthetic.json";
+    let mix = null;
+    try {
+      if (S.meta.web) { const r = await fetch(`mixes/${f}?v=${window.BDT_VERSION || ""}`); if (r.ok) mix = await r.json(); }
+      else mix = (await api("/api/mix?file=" + f)).mix;
+    } catch (e) { /* reported below */ }
+    if (!mix) throw new Error("The example mix did not load. Check your connection and try again.");
+    if (!Tour.active()) return;   // skipped while loading
+    Object.assign(S, { touring: true, file: null, mix, an: null, live: {}, sugg: {}, addedSlots: {}, fold: {}, sel: mix.trials[0].id });
+    await analyzeQuiet();
+  };
+  const first = () => { S.mix.trials.length = 1; S.sel = S.mix.trials[0].id; };
+  Tour.start([
+    { title: "Describe your stockpiles", text: "Gradation, Gsb, absorption and unit weights. You can paste them from Excel.", next: "Next: Criteria", busy: "Opening the example mix.",
+      enter: async () => { await load(); at("stockpiles"); }, target: () => $("#mat-grid")?.closest(".gridwrap") },
+    { title: "Set your targets", text: "Pick the mix type and NMAS at the top. Then set VMA and air voids.", next: "Next: Trials",
+      enter: () => at("criteria"), target: () => card(/^Volumetric targets/) },
+    { title: "Test a trial", text: "Enter Pb, Gmb and Gmm from the lab. The tool works out the volumetrics.", next: "Next: Plan",
+      enter: () => { first(); at("trials", "lab"); }, target: () => card(/^Compacted specimens/) },
+    { title: "Plan the next trial", text: "The tool suggests blends and binder contents. Pick one, then change any pile you like.", next: "Next: Compare", busy: "Searching for blends that reach the targets. This takes a few seconds.",
+      enter: async () => {
+        const T = S.mix.trials;
+        if (T.length < 2) { S.tab = "trials"; planNext(T[0].id); }
+        const t = T[1]; S.sel = t.id;
+        for (let k = 0; k < 600 && S.touring && (!S.sugg[t.id] || S.sugg[t.id].loading); k++) await new Promise((x) => setTimeout(x, 100));
+        const sg = S.sugg[t.id] || {};
+        if (sg.options?.[0] && !t.option) { const o = sg.options[0]; t.pct = { ...o.pct }; t.option = o.key; t.results.pb = +(+o.prediction.pb).toFixed(1); await analyzeQuiet(); }
+        at("trials", "blend");
+      }, target: () => $(".sugg") },
+    { title: "Compare the trials", text: "See every trial side by side. Planned trials show predictions until you test them.", next: "Use my mix",
+      enter: async () => { await analyzeQuiet(); at("compare"); }, target: () => $("#app .gridwrap") },
+  ], {
+    onEnd: () => {
+      Tour.mark(TOUR_KEY);
+      clearTimeout(changed._s); clearTimeout(changed._a); clearTimeout(runForward._t); clearTimeout(liveUpdate._t);
+      Object.keys(S).forEach((k) => { if (!(k in kept)) delete S[k]; });
+      Object.assign(S, kept); S.touring = false;
+      if (S.mix) render(); else if (S.tab === "reference") renderReferencePage(); else home();
+      scrollTo(0, y);
+    },
+  });
 }
 
 /* ---------------------------------------------------------------- top bar and tabs */
 // header shared with the Mix Test Analyzer: same size, icon frame and badge
 const BRAND_ICON = '<rect width="32" height="32" rx="6" fill="#FFFFFF" fill-opacity="0.12"/><polygon points="15.8,13.0 19.7,16.3 18.1,19.0 14.2,18.4 13.0,15.6" fill="#FF5F05"/><polygon points="14.0,10.2 15.2,12.4 11.7,15.0 10.2,13.6 10.1,10.7 11.3,9.8" fill="#DCD8D1"/><polygon points="15.4,9.7 16.5,12.2 20.5,14.4 22.7,13.6 21.2,8.7 16.5,8.2" fill="#C2BDB5"/><polygon points="13.6,19.0 18.7,20.9 18.7,23.2 12.2,27.0 10.9,22.2" fill="#E6E3DD"/><polygon points="9.9,15.0 11.1,15.6 12.0,18.5 9.4,21.7 6.0,20.4 6.1,16.7" fill="#B4AFA7"/><polygon points="9.8,13.9 5.6,15.9 4.0,13.1 5.4,10.9 8.4,11.8" fill="#D3CFC8"/><polygon points="23.5,14.8 30.1,16.8 29.9,19.3 28.4,23.6 25.0,26.0 20.7,23.6 20.4,19.7 22.2,17.0" fill="#F3F1ED"/><polygon points="15.0,9.0 12.0,8.8 11.0,5.4 11.2,3.4 14.7,4.5 16.2,7.3" fill="#DCD8D1"/>';  // coarse aggregate skeleton
 const REF_ICON = '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4" width="3.6" height="13" rx=".8" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="7.2" y="2.5" width="3.6" height="14.5" rx=".8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M7.2 6h3.6M7.2 13.5h3.6" stroke="currentColor" stroke-width="1.2"/><rect x="12.4" y="4.6" width="3.4" height="12.8" rx=".8" transform="rotate(-14 14.1 11)" fill="none" stroke="#FF5F05" stroke-width="1.5"/><path d="M1.5 17.5h17" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+const GUIDE_ICON = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.7 7.9c0-1.4 1-2.3 2.4-2.3s2.3.9 2.3 2.1c0 1.7-2.3 1.8-2.3 3.5" fill="none" stroke="#FF5F05" stroke-width="1.7" stroke-linecap="round"/><circle cx="10.1" cy="14" r="1.05" fill="#FF5F05"/></svg>';
 const RUNS_BADGE = '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3.5" width="16" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M2 7.5h16" stroke="currentColor" stroke-width="1.5"/><circle cx="4.8" cy="5.5" r=".8" fill="#FF5F05"/><circle cx="7.2" cy="5.5" r=".8" fill="currentColor"/><path d="M7 12.2l2 1.8 4-4" fill="none" stroke="#FF5F05" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 function updateTopbar() {
   const bar = $("#topbar"); if (!bar) return;
@@ -418,7 +482,8 @@ function updateTopbar() {
         h("span", { class: "chip" }, `${typeLabel()}${S.an?.nmas ? ", " + S.an.nmas + " mm" : ""}`)));
   }
   bar.append(h("span", { class: "spacer" }),
-    h("button", { class: "reflink", title: "Bailey reference", onclick: () => { S.tab = "reference"; S.mix ? render() : renderReferencePage(); }, html: REF_ICON + "<span>References</span>" }));
+    h("button", { class: "reflink", title: "Bailey reference", onclick: () => { S.tab = "reference"; S.mix ? render() : renderReferencePage(); }, html: REF_ICON + "<span>References</span>" }),
+    h("button", { class: "reflink", id: "guidebtn", title: "Quick tour", "aria-label": "Guide", onclick: startTour, html: GUIDE_ICON + "<span>Guide</span>" }));
   if (S.mix) bar.append(h("span", { class: "savestate", id: "savestate", "aria-live": "polite" }), h("button", { class: "btn small ghost", onclick: saveNow, title: "Save now (Ctrl+S)" }, "Save"));
   bar.append(h("span", { class: "topnote", title: "Runs in your browser", html: RUNS_BADGE + "<span>Runs in your browser</span>" }));
   bar.classList.toggle("withmix", !!S.mix);
@@ -1251,16 +1316,17 @@ function suggestionsBlock(t) {
 }
 async function findSuggestions(t) {
   if (!t.ref) return;
-  S.sugg[t.id] = { loading: true };
+  const all = S.sugg;   // stays with the mix it was started for
+  all[t.id] = { loading: true };
   if (S.sel === t.id && S.tab === "trials") render();
   try {
     const locks = {}; Object.entries(t.locks || {}).forEach(([k, v]) => { if (v) locks[k] = true; });
     const ref = trialById(t.ref);
     const r = await api("/api/suggest", { mix: S.mix, ref: t.ref, locks, base: ref.pct });
     const bo = await api("/api/predict", { mix: S.mix, ref: t.ref, pct: ref.pct });
-    S.sugg[t.id] = { options: r.options, binder: bo.prediction };
-  } catch (e) { S.sugg[t.id] = { error: e.message }; }
-  if (S.sel === t.id && S.tab === "trials" && S.sub === "blend") render();
+    all[t.id] = { options: r.options, binder: bo.prediction };
+  } catch (e) { all[t.id] = { error: e.message }; }
+  if (S.sugg === all && S.sel === t.id && S.tab === "trials" && S.sub === "blend") render();
 }
 
 function massBlock(t, tested) {
@@ -1399,16 +1465,18 @@ function binderBlock(t, tested) {
 function liveUpdate(t, now) {
   clearTimeout(liveUpdate._t);
   liveUpdate._t = setTimeout(async () => {
+    const live = S.live;
     try {
       if (t.ref && isTested(t.ref) && t.ref !== t.id) {
         const r = await api("/api/predict", { mix: S.mix, ref: t.ref, pct: t.pct });
-        S.live[t.id] = { pred: r.prediction, an: r.analysis };
+        live[t.id] = { pred: r.prediction, an: r.analysis };
         if (!isTested(t.id)) { t.prediction = r.prediction; t.reference = t.ref; scheduleSave(); }
       } else {
         const a = await api("/api/preview", { mix: S.mix, pct: t.pct });
-        S.live[t.id] = { an: a };
+        live[t.id] = { an: a };
       }
-    } catch (e) { S.live[t.id] = { error: e.message }; }
+    } catch (e) { live[t.id] = { error: e.message }; }
+    if (S.live !== live) return;
     if (S.sel === t.id && S.tab === "trials") {
       const side = $(".side"); if (side && S.sub === "blend") renderBlendSide(side, t);
       if (S.sub === "blend") updatePbNote(t);
@@ -2072,7 +2140,7 @@ function gradTable(series, cps) {
       cps ? h("span", { class: "hint" }, "Red: outside a control point. Wavy underline: outside a soft target.") : null));
 }
 
-window.addEventListener("beforeunload", () => { if (S.mix && window.BDT_API) { window.BDT_API("/api/save", { file: S.file, mix: S.mix }); return; } if (S.mix) navigator.sendBeacon && navigator.sendBeacon("/api/save", new Blob([JSON.stringify({ file: S.file, mix: S.mix })], { type: "application/json" })); });
+window.addEventListener("beforeunload", () => { if (S.touring) return; if (S.mix && window.BDT_API) { window.BDT_API("/api/save", { file: S.file, mix: S.mix }); return; } if (S.mix) navigator.sendBeacon && navigator.sendBeacon("/api/save", new Blob([JSON.stringify({ file: S.file, mix: S.mix })], { type: "application/json" })); });
 boot();
 (function tipBox() {
   const box = document.createElement("div"); box.id = "tipbox"; document.body.append(box);
