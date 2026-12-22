@@ -21,7 +21,7 @@ os.makedirs(HISTORY, exist_ok=True)
 
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".css": "text/css; charset=utf-8", ".woff2": "font/woff2", ".svg": "image/svg+xml",
-         ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json"}
+         ".png": "image/png", ".webp": "image/webp", ".ico": "image/x-icon", ".json": "application/json"}
 
 
 def slug(name):

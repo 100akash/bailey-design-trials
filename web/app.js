@@ -272,21 +272,11 @@ function numInput(path, opts = {}) {
   const inp = h("input", { type: "text", inputmode: "decimal", value: v ?? "", placeholder: opts.placeholder || "", "aria-label": opts.label || "", class: opts.cls || null, autocomplete: "off" });
   inp.dataset.path = JSON.stringify(path);
   inp.addEventListener("input", () => { edit(path, opts.text ? inp.value : num(inp.value)); });
-  inp.addEventListener("keydown", gridKeys);
   if (opts.grid) { inp.dataset.r = opts.grid[0]; inp.dataset.c = opts.grid[1]; inp.dataset.g = opts.grid[2]; inp.addEventListener("paste", gridPaste); }
   return inp;
 }
 function textInput(path, opts = {}) { const i = numInput(path, { ...opts, text: true }); i.dataset.text = "1"; return i; }
 
-/* arrow and enter keys move between grid cells like a spreadsheet */
-function gridKeys(e) {
-  const t = e.target; if (!t.dataset.g) return;
-  const r = +t.dataset.r, c = +t.dataset.c, g = t.dataset.g;
-  const move = { ArrowDown: [1, 0], Enter: [1, 0], ArrowUp: [-1, 0] }[e.key];
-  if (!move) return;
-  const nxt = $(`input[data-g="${g}"][data-r="${r + move[0]}"][data-c="${c + move[1]}"]`);
-  if (nxt) { e.preventDefault(); nxt.focus(); nxt.select(); }
-}
 /* paste a block from Excel into a grid */
 function parseClip(text) {
   const rows = text.replace(/\r\n?/g, "\n").replace(/\n+$/, "").split("\n").map((l) => l.split("\t").map((c) => { c = c.trim(); return (c.length > 1 && c[0] === '"' && c[c.length - 1] === '"') ? c.slice(1, -1).replace(/""/g, '"') : c; }));
@@ -368,7 +358,7 @@ async function saveNow() {
   if (/^Saved/.test($("#savestate")?.textContent || "")) toast(S.meta.web ? "Saved in this browser" : `Saved to ${S.file}`);
 }
 async function save() {
-  if (!S.mix || S.touring) return;   // the walkthrough works on a copy of the example and never saves
+  if (!S.mix) return;
   const ss = $("#savestate");
   try {
     if (ss) ss.textContent = "Saving…";
@@ -404,63 +394,22 @@ async function boot() {
   }
   document.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); if (S.mix) saveNow(); } });
   await home();
-  if (window.Tour && (/[?&]guide=1/.test(location.search) || !Tour.seen(TOUR_KEY))) startTour();
 }
 
 /* ---------------------------------------------------------------- walkthrough */
 // Runs on a copy of the example mix that is never saved. The user's own mix and page come back at the end.
-const TOUR_KEY = "bdt.guide";
-async function startTour() {
-  if (!window.Tour || !S.meta || Tour.active()) return;
-  clearTimeout(changed._s);
-  if (S.mix) await save();
-  const kept = { ...S }, y = scrollY;
-  const card = (re) => $$("#app .card").find((c) => re.test(c.textContent));
-  const at = (tab, sub) => { S.tab = tab; if (sub) S.sub = sub; render(); };
-  const load = async () => {
-    if (S.touring) return;
-    const f = "Example_SMA_12.5_synthetic.json";
-    let mix = null;
-    try {
-      if (S.meta.web) { const r = await fetch(`mixes/${f}?v=${window.BDT_VERSION || ""}`); if (r.ok) mix = await r.json(); }
-      else mix = (await api("/api/mix?file=" + f)).mix;
-    } catch (e) { /* reported below */ }
-    if (!mix) throw new Error("The example mix did not load. Check your connection and try again.");
-    if (!Tour.active()) return;   // skipped while loading
-    Object.assign(S, { touring: true, file: null, mix, an: null, live: {}, sugg: {}, addedSlots: {}, fold: {}, sel: mix.trials[0].id });
-    await analyzeQuiet();
-  };
-  const first = () => { S.mix.trials.length = 1; S.sel = S.mix.trials[0].id; };
-  Tour.start([
-    { title: "Describe your stockpiles", text: "Gradation, Gsb, absorption and unit weights. You can paste them from Excel.", next: "Next: Criteria", busy: "Opening the example mix.",
-      enter: async () => { await load(); at("stockpiles"); }, target: () => $("#mat-grid")?.closest(".gridwrap") },
-    { title: "Set your targets", text: "Pick the mix type and NMAS at the top. Then set VMA and air voids.", next: "Next: Trials",
-      enter: () => at("criteria"), target: () => card(/^Volumetric targets/) },
-    { title: "Test a trial", text: "Enter Pb, Gmb and Gmm from the lab. The tool works out the volumetrics.", next: "Next: Plan",
-      enter: () => { first(); at("trials", "lab"); }, target: () => card(/^Compacted specimens/) },
-    { title: "Plan the next trial", text: "The tool suggests blends and binder contents. Pick one, then change any pile you like.", next: "Next: Compare", busy: "Searching for blends that reach the targets. This takes a few seconds.",
-      enter: async () => {
-        const T = S.mix.trials;
-        if (T.length < 2) { S.tab = "trials"; planNext(T[0].id); }
-        const t = T[1]; S.sel = t.id;
-        for (let k = 0; k < 600 && S.touring && (!S.sugg[t.id] || S.sugg[t.id].loading); k++) await new Promise((x) => setTimeout(x, 100));
-        const sg = S.sugg[t.id] || {};
-        if (sg.options?.[0] && !t.option) { const o = sg.options[0]; t.pct = { ...o.pct }; t.option = o.key; t.results.pb = +(+o.prediction.pb).toFixed(1); await analyzeQuiet(); }
-        at("trials", "blend");
-      }, target: () => $(".sugg") },
-    { title: "Compare the trials", text: "See every trial side by side. Planned trials show predictions until you test them.", next: "Use my mix",
-      enter: async () => { await analyzeQuiet(); at("compare"); }, target: () => $("#app .gridwrap") },
-  ], {
-    hold: (on, quiet) => { frozen = on; if (!on && !quiet && S.mix) render(); },
-    onEnd: () => {
-      Tour.mark(TOUR_KEY);
-      clearTimeout(changed._s); clearTimeout(changed._a); clearTimeout(runForward._t); clearTimeout(liveUpdate._t);
-      Object.keys(S).forEach((k) => { if (!(k in kept)) delete S[k]; });
-      Object.assign(S, kept); S.touring = false;
-      if (S.mix) render(); else if (S.tab === "reference") renderReferencePage(); else home();
-      scrollTo(0, y);
-    },
-  });
+// Pictures only (web/guide), so it opens at once, also while the calculation engine is still loading.
+const GUIDE = [
+  { title: "Describe your stockpiles", text: "Gradation, Gsb, absorption and unit weights. You can paste them from Excel.", alt: "Table of stockpile properties and gradations" },
+  { title: "Set your targets", text: "Pick the mix type and NMAS at the top. Then set VMA and air voids.", alt: "Volumetric targets" },
+  { title: "Test a trial", text: "Enter Pb, Gmb and Gmm from the lab. The tool works out the volumetrics.", alt: "Lab results of a trial" },
+  { title: "Plan the next trial", text: "The tool suggests blends and binder contents. Pick one, then change any pile you like.", alt: "Suggested blends for the next trial" },
+  { title: "Compare the trials", text: "See every trial side by side. Planned trials show predictions until you test them.", alt: "Table comparing two trials" },
+];
+const openGuide = () => window.Guide && Guide.open(GUIDE, { key: "bdt.guide", label: "Quick guide", done: "Start" });
+if (window.Guide) {
+  if (/[?&]guide=1/.test(location.search) || !Guide.seen("bdt.guide")) openGuide();
+  else addEventListener("load", () => setTimeout(() => Guide.preload(GUIDE.length), 2500));
 }
 
 /* ---------------------------------------------------------------- top bar and tabs */
@@ -484,7 +433,7 @@ function updateTopbar() {
   }
   bar.append(h("span", { class: "spacer" }),
     h("button", { class: "reflink", title: "Bailey reference", onclick: () => { S.tab = "reference"; S.mix ? render() : renderReferencePage(); }, html: REF_ICON + "<span>References</span>" }),
-    h("button", { class: "reflink", id: "guidebtn", title: "Quick tour", "aria-label": "Guide", onclick: startTour, html: GUIDE_ICON + "<span>Guide</span>" }));
+    h("button", { class: "reflink", id: "guidebtn", title: "Quick guide", "aria-label": "Guide", onclick: openGuide, html: GUIDE_ICON + "<span>Guide</span>" }));
   if (S.mix) bar.append(h("span", { class: "savestate", id: "savestate", "aria-live": "polite" }), h("button", { class: "btn small ghost", onclick: saveNow, title: "Save now (Ctrl+S)" }, "Save"));
   bar.append(h("span", { class: "topnote", title: "Runs in your browser", html: RUNS_BADGE + "<span>Runs in your browser</span>" }));
   bar.classList.toggle("withmix", !!S.mix);
@@ -565,9 +514,7 @@ function updateTabs() {
   fillGuide($("#guide"));
 }
 
-let frozen = false;  // the walkthrough holds the page still while it prepares the next step
 function render() {
-  if (frozen) return;
   S.refresh = null; S.beforeAnalyze = null;
   const app = $("#app"); app.innerHTML = "";
   updateTopbar();
@@ -1341,7 +1288,7 @@ function massBlock(t, tested) {
   const rows = slots.map((s, r) => {
     const inp = h("input", { type: "text", inputmode: "decimal", value: num(t.pct[s]) != null ? fmt(t.pct[s], 1) : "", "aria-label": `${matName(s)} %`, class: "pct", disabled: t.locks?.[s] && !tested ? true : null });
     inp.dataset.slot = s; inp.dataset.g = "blend"; inp.dataset.r = r; inp.dataset.c = 0; inp.dataset.path = JSON.stringify(["trials", S.mix.trials.indexOf(t), "pct", s]);
-    inp.addEventListener("keydown", gridKeys); inp.addEventListener("paste", gridPaste);
+    inp.addEventListener("paste", gridPaste);
     let last = num(t.pct[s]) || 0;
     inp.addEventListener("focus", () => (last = num(t.pct[s]) || 0));
     inp.addEventListener("input", () => setPile(t, s, num(inp.value), last, tested, (v) => (last = v)));
@@ -2143,7 +2090,7 @@ function gradTable(series, cps) {
       cps ? h("span", { class: "hint" }, "Red: outside a control point. Wavy underline: outside a soft target.") : null));
 }
 
-window.addEventListener("beforeunload", () => { if (S.touring) return; if (S.mix && window.BDT_API) { window.BDT_API("/api/save", { file: S.file, mix: S.mix }); return; } if (S.mix) navigator.sendBeacon && navigator.sendBeacon("/api/save", new Blob([JSON.stringify({ file: S.file, mix: S.mix })], { type: "application/json" })); });
+window.addEventListener("beforeunload", () => { if (S.mix && window.BDT_API) { window.BDT_API("/api/save", { file: S.file, mix: S.mix }); return; } if (S.mix) navigator.sendBeacon && navigator.sendBeacon("/api/save", new Blob([JSON.stringify({ file: S.file, mix: S.mix })], { type: "application/json" })); });
 boot();
 (function tipBox() {
   const box = document.createElement("div"); box.id = "tipbox"; document.body.append(box);
