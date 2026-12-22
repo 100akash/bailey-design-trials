@@ -15,15 +15,14 @@ The tool has four steps, in tabs across the top.
 
 1. **Stockpiles.** Up to 3 coarse, 3 fine and 2 filler stockpiles. Enter washed gradations (% passing, 50 mm down to 0.075 mm), Gsb, absorption, and loose and rodded unit weights (both are needed for every coarse and fine stockpile). Paste straight from Excel.
 2. **Criteria.** Pick the mix type (SMA, dense coarse-graded or dense fine-graded) and the NMAS (4.75 to 37.5 mm). The typical Bailey values for that type load automatically: control sieves, unit weight ranges, Bailey ratio ranges, FA dips and the VMA rules of thumb. Then set the VMA and air-void targets, gradation control points and soft targets (or load the AASHTO M 325 or ASTM D3515 band), and practical limits such as a 5% minimum stockpile.
-3. **Trials.** The design loop. Each trial has three parts:
+3. **Trials.** The design loop. Each trial has two parts:
    - **Blend and binder.** Generate Trial 1 from Bailey inputs (coarse unit weight, volume splits, #200 target), or enter a blend. For later trials the tool suggests blends from a tested trial: Recommended, Coarse volume first, Fines and filler first, Bailey targets first, or Binder only. Change any stockpile or the binder and the predicted VMA, air voids, Bailey values and gradation update live. A balance pile keeps the total at 100.
-   - **Lab results.** Binder content, Gmb, height and mass for each specimen, Gmm, gyrations, compaction temperature and VCA dry-rodded.
-   - **Results.** VMA, air voids, VFA and VCAmix against your targets, how the prediction did, Bailey values against your ranges, and the next step.
+   - **Test and results.** Enter Gmb and Gmm and see VMA, air voids and VFA as you type, then the Bailey values against your ranges, the gradation checks and how the prediction did. Gyrations, temperature, dry-rodded unit weight, height, mass and draindown are under More inputs.
 4. **Compare.** All trials side by side, VMA and air voids across trials, and prediction accuracy. After 3 tested trials the tool can fit the rules of thumb to your own mix, inside the typical range for the mix type.
 
 A **Bailey reference** page lists the typical values for every mix type.
 
-- Agency requirements (optional, in Criteria): FAA AC 150/5370-10H items P-401, P-403 and P-404, or UFGS 32 12 15.13 (airfield asphalt), 32 12 15.16 (SMA) and 32 12 17.19 (fuel resistant). The gradation band, minimum VMA, design air voids and other limits load for the gradation that matches your blend, and Results checks each trial against them.
+- Agency requirements (optional, in Criteria): FAA AC 150/5370-10H items P-401, P-403 and P-404, or UFGS 32 12 15.13 (airfield asphalt), 32 12 15.16 (SMA) and 32 12 17.19 (fuel resistant). The gradation band, minimum VMA, design air voids and other limits load for the gradation that matches your blend, and Test and results checks each trial against them.
 - VCA break sieve (in Criteria): run the VCA check on the Bailey PCS (default), the AASHTO R 46 break point sieve, or another sieve. Measure VCA dry-rodded on the same fraction.
 
 ## The method in brief
@@ -61,7 +60,7 @@ It needs Python 3.8 or newer and nothing else.
 
 ## Cite
 
-Bajaj, A. (2026). *Bailey Design Trials* (Version 0.1). https://akashto.com/bailey-design-trials/
+Bajaj, A. (2026). *Bailey Design Trials* (Version 0.2). https://akashto.com/bailey-design-trials/
 
 ## Credits
 
@@ -78,7 +77,7 @@ Fonts: IBM Plex Sans and Overpass from Google Fonts.
 
 ## Versions
 
-The current version is v0.1. See [CHANGELOG.md](CHANGELOG.md). Major updates get a new version.
+The current version is v0.2. See [CHANGELOG.md](CHANGELOG.md). Major updates get a new version.
 
 ## License
 

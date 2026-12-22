@@ -5,17 +5,17 @@
 (function () {
   "use strict";
   const NAMES = "[data-label],[data-mixname],[data-cmpname]";   // row names: Tab goes past them, the arrows do not
-  const isBox = (e) => e.tagName === "INPUT" && (e.type === "text" || e.type === "number") && !e.disabled && !e.readOnly;
+  const isBox = (e) => ((e.tagName === "INPUT" && (e.type === "text" || e.type === "number")) || (e.tagName === "TEXTAREA" && e.dataset.text)) && !e.disabled && !e.readOnly;
   const at = (e) => { const r = e.getBoundingClientRect(); return { e, l: r.left, r: r.right, x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2, h: r.height, w: r.width }; };
   const go = (e) => { e.focus(); if (e.select) e.select(); };
 
   document.addEventListener("keydown", (ev) => {
     const t = ev.target;
-    if (ev.defaultPrevented || ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey || !t.tagName || !isBox(t)) return;
+    if ((ev.defaultPrevented && t.tagName !== "TEXTAREA") || ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey || !t.tagName || !isBox(t)) return;
     if (ev.shiftKey && ev.key !== "Tab" && ev.key !== "Enter") return;   // Shift and an arrow selects text
     const table = t.closest("table"), scope = table || t.closest(".card");
     if (!scope) return;
-    const boxes = [...scope.querySelectorAll("input")].filter((e) => isBox(e) && e.offsetParent);
+    const boxes = [...scope.querySelectorAll("input, textarea")].filter((e) => isBox(e) && e.offsetParent);
     let to = null;
     if (ev.key === "Tab") {
       if (!table) return;

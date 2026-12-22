@@ -29,6 +29,15 @@ function fold(key, head, ...body) {
   return d;
 }
 
+// A button that opens a short list of actions: items are [label, action or null when it is not available]
+function menu(label, items, cls = "") {
+  const d = h("details", { class: "menu" }, h("summary", { class: "btn " + cls }, label, h("i", { class: "caret", "aria-hidden": "true" })),
+    h("div", { class: "menulist" }, items.map(([t, fn]) => h("button", { disabled: fn ? null : true, onclick: () => { d.open = false; fn(); } }, t))));
+  return d;
+}
+document.addEventListener("click", (e) => $$("details.menu[open]").forEach((d) => { if (!d.contains(e.target)) d.open = false; }));
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") $$("details.menu[open]").forEach((d) => { d.open = false; $("summary", d).focus(); }); });
+
 function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -107,6 +116,7 @@ function typeLabel() {
   if (t === "dense") return S.an?.mix_type ? `${S.meta.types[S.an.mix_type].label} (detected)` : "Dense";
   return S.meta.types[t].label;
 }
+const UW_NAMES = { luw: "loose unit weight", ruw: "rodded unit weight" };
 const uwKey = () => (mixType() === "sma" ? "ruw" : "luw");
 const faUwKey = () => (mixType() === "sma" ? "luw" : "ruw");
 const unitLabel = () => (S.an?.conv === 62.4 ? "lb/ft³" : "kg/m³");
@@ -177,7 +187,7 @@ function stockMissing() {
     const miss = sieves().filter((sv) => num(m.grad?.[sv]) == null && +sv <= 25);
     if (miss.length) msg.push(`${m.name}: gradation missing on ${miss.length} sieve${miss.length > 1 ? "s" : ""}.`);
     if (!num(m.gsb)) msg.push(`${m.name}: needs Gsb.`);
-    if (k !== "F") { const miss2 = ["luw", "ruw"].filter((u) => !num(m[u])).map((u) => u.toUpperCase()); if (miss2.length) msg.push(`${m.name}: needs ${miss2.join(" and ")}.`); }
+    if (k !== "F") { const miss2 = ["luw", "ruw"].filter((u) => !num(m[u])).map((u) => UW_NAMES[u]); if (miss2.length) msg.push(`${m.name}: needs ${miss2.join(" and ")}.`); }
   });
   return msg;
 }
@@ -277,11 +287,27 @@ function numInput(path, opts = {}) {
 }
 function textInput(path, opts = {}) { const i = numInput(path, { ...opts, text: true }); i.dataset.text = "1"; return i; }
 
+function nameBox(path, opts) {
+  const t = h("textarea", { rows: 2, cols: 9, class: opts.cls, placeholder: opts.placeholder, "aria-label": opts.label, autocomplete: "off", spellcheck: "false" });
+  t.value = getPath(S.mix, path) ?? "";
+  Object.assign(t.dataset, { path: JSON.stringify(path), text: "1", r: opts.grid[0], c: opts.grid[1], g: opts.grid[2] });
+  t.addEventListener("keydown", (e) => { if (e.key === "Enter") e.preventDefault(); });
+  t.addEventListener("input", () => { if (/[\r\n]/.test(t.value)) t.value = t.value.replace(/[\r\n]+/g, " "); edit(path, t.value); });
+  t.addEventListener("paste", gridPaste);
+  return t;
+}
+
 /* paste a block from Excel into a grid */
 function parseClip(text) {
   const rows = text.replace(/\r\n?/g, "\n").replace(/\n+$/, "").split("\n").map((l) => l.split("\t").map((c) => { c = c.trim(); return (c.length > 1 && c[0] === '"' && c[c.length - 1] === '"') ? c.slice(1, -1).replace(/""/g, '"') : c; }));
   const w = Math.max(...rows.map((r) => r.length));
   return rows.map((r) => r.concat(Array(w - r.length).fill("")));
+}
+// plain sieve sizes in the first column (25.0, 19.0, 12.5 ...), with or without a heading
+function sieveColumn(g, m) {
+  if (g !== "mat" && g !== "cp") return false;
+  const v = m.map((r) => r[0]).filter((x, i) => x && (i > 0 || isNumText(x))).slice(0, sieves().length), k = v.map(sieveFromLabel);
+  return k.length >= 5 && k.every((x) => x !== null) && new Set(k).size === k.length;
 }
 function gridPaste(e) {
   const text = (e.clipboardData || window.clipboardData).getData("text");
@@ -291,9 +317,9 @@ function gridPaste(e) {
   let r0 = +t.dataset.r; const c0 = +t.dataset.c;
   let m = parseClip(text);
   const targetIsNum = !t.dataset.text;
-  const cell = (r, c) => $(`input[data-g="${g}"][data-r="${r}"][data-c="${c}"]`);
+  const cell = (r, c) => $(`:is(input, textarea)[data-g="${g}"][data-r="${r}"][data-c="${c}"]`);
   // a column of labels on the left (sieve sizes, stockpile names) is dropped
-  if (targetIsNum && m[0].length > 1 && m.every((r) => !isNumText(r[0]))) m = m.map((r) => r.slice(1));
+  if (targetIsNum && m[0].length > 1 && (m.every((r) => !isNumText(r[0])) || sieveColumn(g, m))) m = m.map((r) => r.slice(1));
   // a header row of names goes into the name row if there is one, otherwise it is dropped
   let hdr = null;
   if (targetIsNum && m.length > 1 && m[0].every((v) => !isNumText(v)) && m[0].some((v) => v)) {
@@ -331,7 +357,7 @@ function gridPaste(e) {
 async function copyGrid(tableSel) {
   const t = $(tableSel); if (!t) return;
   const lines = [...t.querySelectorAll("tr")].map((tr) => [...tr.children].map((c) => {
-    const i = c.querySelector("input, select");
+    const i = c.querySelector("input, select, textarea");
     let v;
     if (i) v = i.value;
     else { const k = c.cloneNode(true); k.querySelectorAll("small, button").forEach((x) => x.remove()); v = k.textContent; }
@@ -402,7 +428,7 @@ async function boot() {
 const GUIDE = [
   { title: "Describe your stockpiles", text: "Gradation, Gsb, absorption and unit weights. You can paste them from Excel.", alt: "Table of stockpile properties and gradations" },
   { title: "Set your targets", text: "Pick the mix type and NMAS at the top. Then set VMA and air voids.", alt: "Volumetric targets" },
-  { title: "Test a trial", text: "Enter Pb, Gmb and Gmm from the lab. The tool works out the volumetrics.", alt: "Lab results of a trial" },
+  { title: "Test a trial", text: "Enter Gmb and Gmm from the lab. VMA, air voids and VFA update as you type.", alt: "Test values and results of a trial" },
   { title: "Plan the next trial", text: "The tool suggests blends and binder contents. Pick one, then change any pile you like.", alt: "Suggested blends for the next trial" },
   { title: "Compare the trials", text: "See every trial side by side. Planned trials show predictions until you test them.", alt: "Table comparing two trials" },
 ];
@@ -425,7 +451,7 @@ function updateTopbar() {
     h("span", { class: "bicon", "aria-hidden": "true", html: `<svg viewBox="0 0 32 32">${BRAND_ICON}</svg>` }), h("span", {}, "Bailey Design Trials")));
   if (S.mix) {
     const tg = S.mix.targets || {};
-    bar.append(h("span", { class: "sep" }), h("span", { class: "mixname" }, S.mix.name || "Untitled mix"),
+    bar.append(h("span", { class: "sep" }), h("span", { class: "mixname", title: S.mix.name || null }, S.mix.name || "Untitled mix"),
       h("span", { class: "chips" },
         h("span", { class: "chip" }, `Target VMA ${num(tg.vma) != null ? fmt(tg.vma, 1) + "%" : "not set"}`),
         h("span", { class: "chip" }, `Target Va ${num(tg.va) != null ? fmt(tg.va, 1) + "%" : "not set"}`),
@@ -476,22 +502,23 @@ function tabsBar() {
 function nextStep() {
   const tg = S.mix.targets || {}, T = S.mix.trials || [];
   const go = (tab, sel, sub) => () => { S.tab = tab; if (sel !== undefined) S.sel = sel; if (sub) S.sub = sub; render(); };
-  if (readySlots().length < 2) return ["Add at least two stockpiles with a gradation and Gsb.", "Go to Stockpiles", go("stockpiles")];
+  const on = (tab) => S.tab === tab;
+  if (readySlots().length < 2) return ["Add at least two stockpiles with a gradation and Gsb.", "Go to Stockpiles", go("stockpiles"), on("stockpiles")];
   const miss = stockMissing();
-  if (miss.length) return [`Finish the stockpile data. ${miss[0]}${miss.length > 1 ? ` (and ${miss.length - 1} more)` : ""}`, "Go to Stockpiles", go("stockpiles")];
+  if (miss.length) return [`Finish the stockpile data. ${miss[0]}${miss.length > 1 ? ` (and ${miss.length - 1} more)` : ""}`, "Go to Stockpiles", go("stockpiles"), on("stockpiles")];
   const slips = stockChecks();
   if (slips.length) return [`Check the stockpile data. ${slips[0].text}${slips.length > 1 ? ` (and ${slips.length - 1} more)` : ""}`, "Show in Stockpiles", () => { S.tab = "stockpiles"; render(); setTimeout(() => $("#mat-grid input.slip")?.focus(), 60); }];
-  if (num(tg.vma) == null || num(tg.va) == null) return ["Set the VMA and air-void targets, and check the mix type and NMAS.", "Go to Criteria", go("criteria")];
-  if (!T.length) return ["Make Trial 1: generate it from Bailey inputs or enter a blend you have.", "Start Trial 1", go("trials", null)];
+  if (num(tg.vma) == null || num(tg.va) == null) return ["Set the VMA and air-void targets, and check the mix type and NMAS.", "Go to Criteria", go("criteria"), on("criteria")];
+  if (!T.length) return ["Make Trial 1: generate it from Bailey inputs or enter a blend you have.", "Start Trial 1", go("trials", null), on("trials")];
   const pend = T.find((t) => !isTested(t.id));
   if (pend) {
-    if (Math.abs(pctSum(pend.pct) - 100) > 0.05) return [`Finish the blend for ${pend.label}. It totals ${fmt(pctSum(pend.pct), 1)}%.`, `Open ${pend.label}`, go("trials", pend.id, "blend")];
-    return [`Mix and test ${pend.label}, then enter its Pb, Gmb and Gmm.`, `Enter ${pend.label} lab results`, go("trials", pend.id, "lab")];
+    if (Math.abs(pctSum(pend.pct) - 100) > 0.05) return [`Finish the blend for ${pend.label}. It totals ${fmt(pctSum(pend.pct), 1)}%.`, `Open ${pend.label}`, go("trials", pend.id, "blend"), on("trials") && S.sel === pend.id && S.sub === "blend"];
+    return [`Mix and test ${pend.label}, then enter its Gmb and Gmm.`, `Enter ${pend.label} test values`, go("trials", pend.id, "test"), on("trials") && S.sel === pend.id && S.sub === "test"];
   }
   const wrong = T.find((t) => badLab(t.id));
-  if (wrong) return [`Check the lab values of ${wrong.label}. ${labChecks(wrong.id).find((c) => c.hard).text}`, `Open ${wrong.label} lab results`, go("trials", wrong.id, "lab")];
+  if (wrong) return [`Check the lab values of ${wrong.label}. ${labChecks(wrong.id).find((c) => c.hard).text}`, `Open ${wrong.label} test values`, go("trials", wrong.id, "test"), on("trials") && S.sel === wrong.id && S.sub === "test"];
   const last = testedAn().pop(), v = last.volumetrics, lt = trialById(last.id);
-  if (onTarget(v)) return [`${lt.label} meets the VMA and air-void targets. Check the VCA and gradation, then compare the trials.`, "Go to Compare", go("compare")];
+  if (onTarget(v)) return [`${lt.label} meets the VMA and air-void targets. Check the VCA and gradation, then compare the trials.`, "Go to Compare", go("compare"), on("compare")];
   if (Math.abs(v.vma - tg.vma) <= tolVMA()) return [`VMA is on target in ${lt.label}. Keep the blend and tune the binder for ${fmt(tg.va, 1)}% air voids.`, "Plan a binder-only trial", () => { S.tab = "trials"; planNext(last.id, true); }];
   return [`VMA is ${fmt(Math.abs(v.vma - tg.vma), 1)} ${v.vma > tg.vma ? "above" : "below"} target in ${lt.label}. Plan the next blend.`, `Plan Trial ${T.length + 1}`, () => { S.tab = "trials"; planNext(last.id); }];
 }
@@ -503,8 +530,8 @@ function guideBar() {
 function fillGuide(g) {
   if (!g) return;
   g.innerHTML = "";
-  const [text, label, fn] = nextStep();
-  g.append(h("span", { class: "pill" }, "Next step"), h("span", { class: "gt" }, text), h("button", { class: "btn small primary", onclick: fn }, label + " →"));
+  const [text, label, fn, here] = nextStep();
+  g.append(h("span", { class: "pill" }, "Next step"), h("span", { class: "gt" }, text), here ? "" : h("button", { class: "btn small primary", onclick: fn }, label + " →"));
 }
 function updateTabs() {
   TABS.forEach(([k]) => {
@@ -559,10 +586,10 @@ async function home() {
       h("h2", {}, "Your mixes"),
       h("div", { class: "ledger" },
         list.length ? list.map((m) => h("button", { class: "ledger-row", onclick: () => openMix(m.file) },
-          h("span", {}, h("span", { class: "nm" }, m.name), h("span", { class: "sub" }, `${S.meta.web ? "" : m.file + ", "}edited ${new Date(m.modified * 1000).toLocaleString()}`)),
-          h("span", { class: "count" }, `${m.materials ?? 0} stockpiles`),
-          h("span", { class: "count" }, `${m.tested ?? 0} of ${m.trials ?? 0} trials tested`))) :
-          h("div", { class: "empty" }, "No mixes yet. Start one on the right."))),
+          h("span", {}, h("span", { class: "nm" }, m.name), h("span", { class: "sub" }, `Edited ${new Date(m.modified * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}`)),
+          h("span", { class: "count" }, `${m.materials ?? 0} stockpile${m.materials === 1 ? "" : "s"}`),
+          h("span", { class: "count" }, m.trials ? `${m.tested ?? 0} of ${m.trials} trial${m.trials === 1 ? "" : "s"} tested` : "no trials yet"))) :
+          h("div", { class: "empty" }, "No mixes yet. Give your first one a name to start."))),
     h("aside", { class: "newmix" },
       h("h2", {}, "Start a new mix"),
       h("label", { class: "f" }, h("span", {}, "Mix name"), nameIn),
@@ -600,7 +627,7 @@ async function openMix(file, tab) {
   await analyzeQuiet();
   const last = m.trials[m.trials.length - 1];
   S.sel = last ? last.id : null;
-  S.sub = last && isTested(last.id) ? "results" : "blend";
+  S.sub = last && isTested(last.id) ? "test" : "blend";
   S.tab = tab || (readySlots().length < 2 ? "stockpiles" : "trials");
   render();
 }
@@ -642,36 +669,35 @@ function openMixFile() {
 function renderStockpiles(page) {
   if (!usedSlots().length) ["CA1", "CA2", "FA1", "F1"].forEach((s) => (S.addedSlots[s] = true));
   const slots = usedSlots();
-  const main = h("section", { class: "main" }), side = h("section", { class: "below" });
-  page.append(main, side);
-  const t = mixType();
+  const main = h("section", { class: "main" }), side = h("aside", { class: "stockchart" });
+  page.append(main);
+  const addMenu = menu("Add stockpile", ["CA", "FA", "F"].map((k) => {
+    const free = S.meta.slots.find((s) => S.meta.kind[s] === k && !slots.includes(s));
+    return [KIND_NAMES[k] + (free ? "" : " (no more room)"), free ? () => { S.addedSlots[free] = true; render(); $(`textarea.pname[data-c="${usedSlots().indexOf(free)}"]`)?.focus(); } : null];
+  }));
   main.append(h("div", { class: "head" },
     h("div", {}, h("h1", {}, "Stockpiles"),
-      h("p", { class: "intro" }, `The aggregates you have to work with. Washed gradations as % passing. Every coarse and fine stockpile needs both LUW and RUW. Fillers need only gradation and Gsb.`)),
-    h("div", { class: "row" }, h("button", { class: "btn", onclick: pasteTableDialog }, "Paste from Excel"), h("button", { class: "btn", onclick: importDialog }, "Copy from another mix"))));
-  const addMenu = h("div", { class: "addcol" },
-    h("span", { class: "lbl" }, "Add stockpile"),
-    ["CA", "FA", "F"].map((k) => {
-      const free = S.meta.slots.find((s) => S.meta.kind[s] === k && !slots.includes(s));
-      return h("button", { class: "btn link", disabled: free ? null : true, onclick: () => { S.addedSlots[free] = true; render(); } }, KIND_NAMES[k].toLowerCase());
-    }));
+      h("p", { class: "intro" }, `The aggregates you have to work with. Washed gradations as % passing. Coarse and fine stockpiles need both unit weights. Fillers need only gradation and Gsb.`)),
+    h("div", { class: "row" }, addMenu, h("button", { class: "btn", onclick: pasteTableDialog }, "Paste from Excel"), h("button", { class: "btn", onclick: importDialog }, "Copy from another mix"))));
   const head = h("tr", {}, h("th", { class: "rowh" }, "Sieve"),
     slots.map((s, c) => h("th", { class: "pilehead", style: `--k:${slotColor(s)}` },
       h("span", { class: "kind" }, SLOT_NAMES[s],
         h("button", { class: "x", title: "Remove this stockpile", "aria-label": `Remove ${matName(s)}`, onclick: () => removePile(s) }, "×")),
-      textInput(["materials", s, "name"], { placeholder: "Name", label: SLOT_NAMES[s] + " name", grid: [-1, c, "mat"], cls: "pname" }))),
-    h("th", { class: "addhead" }, addMenu));
+      nameBox(["materials", s, "name"], { placeholder: "Name", label: SLOT_NAMES[s] + " name", grid: [-1, c, "mat"], cls: "pname" }))));
   const body = h("tbody", {});
   sieves().forEach((sv, r) => body.append(h("tr", {}, h("th", { class: "rowh" }, lab(sv)[0], h("small", {}, lab(sv)[1])),
-    slots.map((s, c) => h("td", {}, numInput(["materials", s, "grad", sv], { grid: [r, c, "mat"] }))), h("td", { class: "addcell" }))));
+    slots.map((s, c) => h("td", {}, numInput(["materials", s, "grad", sv], { grid: [r, c, "mat"] }))))));
   const props = [["gsb", "Gsb", ""], ["abs", "Water absorption, %", ""], ["luw", "Loose unit weight", "uw"], ["ruw", "Rodded unit weight", "uw"]];
   props.forEach(([k, tl, uw], i) => body.append(h("tr", { class: i === 0 ? "first" : null }, h("th", { class: "rowh" }, tl, uw ? h("small", {}, unitLabel()) : null, uw ? tip(k) : null),
-    slots.map((s, c) => (uw && S.meta.kind[s] === "F") ? h("td", { class: "na", title: "Not used for fillers" }) : h("td", {}, numInput(["materials", s, k], { grid: [20 + i, c, "mat"] }))), h("td", { class: "addcell" }))));
+    slots.map((s, c) => (uw && S.meta.kind[s] === "F") ? h("td", { class: "na", title: "Not used for fillers" }) : h("td", {}, numInput(["materials", s, k], { grid: [20 + i, c, "mat"] }))))));
   [["luw_voids", "Loose voids, %"], ["ruw_voids", "Rodded voids, %"], ["pcs", "Passing the PCS, %"]].forEach(([k, tl], i) =>
-    body.append(h("tr", { class: "calcrow" + (i === 0 ? " first" : "") }, h("th", { class: "rowh" }, tl, h("small", {}, "calculated"), k === "pcs" ? tip("pcs") : null), slots.map((s) => h("td", { class: "calc", id: `chk-${k}-${s}` }, "-")), h("td", { class: "addcell" }))));
-  main.append(h("div", { class: "gridwrap" }, h("table", { class: "grid mat", id: "mat-grid" }, h("thead", {}, head), body)),
-    h("div", { class: "row note" }, h("button", { class: "btn small", onclick: () => copyGrid("#mat-grid") }, "Copy table for Excel"),
-      h("span", { class: "hint" }, "Click a cell and paste a block from Excel. Sieve labels and a row of names are recognised.")),
+    body.append(h("tr", { class: "calcrow" + (i === 0 ? " first" : ""), hidden: S.showCalc ? null : true }, h("th", { class: "rowh" }, tl, h("small", {}, "calculated"), k === "pcs" ? tip("pcs") : null), slots.map((s) => h("td", { class: "calc", id: `chk-${k}-${s}` }, "-")))));
+  const calcBtn = h("button", { class: "btn link", id: "calc-btn", onclick: () => { S.showCalc = !S.showCalc; $$("#mat-grid .calcrow").forEach((r) => (r.hidden = !S.showCalc)); S.refresh(); } });
+  main.append(h("div", { class: "stockgrid" },
+    h("div", { class: "stocktable" }, h("div", { class: "gridwrap" }, h("table", { class: "grid mat", id: "mat-grid" }, h("thead", {}, head), body)),
+      h("div", { class: "row note" }, calcBtn, h("span", { class: "hint", id: "calc-note" }), h("span", { class: "spacer" }), h("button", { class: "btn link", onclick: () => copyGrid("#mat-grid") }, "Copy table for Excel")),
+      h("p", { class: "hint" }, "You can also click a cell and paste a block from Excel. Sieve labels and a row of names are recognised.")),
+    side),
     h("div", { id: "mat-notes" }),
     h("div", { class: "continue" }, h("button", { class: "btn primary", onclick: () => { S.tab = "criteria"; render(); } }, "Next: Criteria →")));
   S.refresh = () => {
@@ -695,6 +721,9 @@ function renderStockpiles(page) {
         c.title = `PCS ${pcs} mm. Coarse piles pass less than 50%.`;
       } else c.textContent = pcs ? "-" : "set NMAS";
     });
+    const odd = $$("#mat-grid .calcrow .st-high").length, cb = $("#calc-btn"), cn0 = $("#calc-note");
+    if (cb) cb.textContent = S.showCalc ? "Hide calculated voids" : "Show calculated voids";
+    if (cn0) { cn0.textContent = odd ? `${odd} value${odd === 1 ? "" : "s"} outside the typical range` : ""; cn0.classList.toggle("st-high", !!odd); }
     const slips = stockChecks();
     $$("#mat-grid input.slip").forEach((i) => { i.classList.remove("slip"); i.title = ""; });
     slips.forEach((c) => { const i = $$("#mat-grid input").find((x) => x.dataset.path === JSON.stringify(cellPath(c))); if (i) { i.classList.add("slip"); i.title = c.text; } });
@@ -709,8 +738,7 @@ function renderStockpiles(page) {
     const series = readySlots().map((s) => ({ name: matName(s), grad: S.mix.materials[s].grad, color: slotColor(s), cls: "pile" }));
     side.append(h("div", { class: "card" }, h("div", { class: "cardhead" }, h("h2", {}, "Stockpile gradations"), scaleToggle()),
       chartBox(gradChart({ series, nmas: S.an?.nmas, cps: {} }), series, false, { nmas: S.an?.nmas, cps: null }),
-      h("p", { class: "caption" }, S.an?.nmas ? `Dashed lines mark the Bailey control sieves for ${S.an.nmas} mm. The shaded side is the coarse fraction.` : "The Bailey control sieves appear once the NMAS is set in Criteria or by Trial 1.")),
-      h("div", { class: "card" }, h("h2", {}, "Values on the chart"), gradTable(series, null)));
+      h("p", { class: "caption" }, S.an?.nmas ? `Dashed lines mark the Bailey control sieves for ${S.an.nmas} mm. The shaded side is the coarse fraction.` : "The Bailey control sieves appear once the NMAS is set in Criteria or by Trial 1.")));
   };
 }
 function removePile(s) {
@@ -809,12 +837,12 @@ function pasteTableDialog() {
         return h("th", { style: `--k:${map[j] ? slotColor(map[j]) : "#999"}`, class: "kind-" + (map[j] ? S.meta.kind[map[j]] : "") }, h("div", { style: "font:600 13px var(--sans);text-align:left;margin-bottom:4px" }, p.name || `Column ${j + 1}`), sel);
       }))),
       h("tbody", {}, keys.map((k) => h("tr", {}, h("th", { class: "rowh" }, lab(k)[0], h("small", {}, lab(k)[1])), piles.map((p) => h("td", { class: "calc" + (p.grad[k] == null ? " st-high" : "") }, p.grad[k] == null ? "missing" : fmt(p.grad[k], 1))))),
-        ["gsb", "abs", "luw", "ruw"].some((k) => piles.some((p) => p.props[k] != null)) ? ["gsb", "abs", "luw", "ruw"].map((k) => h("tr", {}, h("th", { class: "rowh" }, { gsb: "Gsb", abs: "Absorption, %", luw: "LUW", ruw: "RUW" }[k]), piles.map((p) => h("td", { class: "calc" }, p.props[k] == null ? "-" : p.props[k])))) : null));
+        ["gsb", "abs", "luw", "ruw"].some((k) => piles.some((p) => p.props[k] != null)) ? ["gsb", "abs", "luw", "ruw"].map((k) => h("tr", {}, h("th", { class: "rowh" }, { gsb: "Gsb", abs: "Absorption, %", luw: "Loose unit weight", ruw: "Rodded unit weight" }[k]), piles.map((p) => h("td", { class: "calc" }, p.props[k] == null ? "-" : p.props[k])))) : null));
     prev.append(h("p", { class: "hint" }, `Found ${piles.length} stockpile${piles.length === 1 ? "" : "s"}. Check where each one goes.`), h("div", { class: "gridwrap", style: "max-height:44vh;overflow:auto" }, tbl));
   };
   ta.addEventListener("input", run); ret.addEventListener("change", run);
   d.append(h("h3", {}, "Paste a table from Excel"),
-    h("p", { class: "hint" }, "Stockpiles can be in columns or rows. Sieve labels like 12.5, 12.5 mm, 1/2\" or #8 are matched to the right sieve. Rows named Gsb, absorption, LUW or RUW are picked up too."),
+    h("p", { class: "hint" }, "Stockpiles can be in columns or rows. Sieve labels like 12.5, 12.5 mm, 1/2\" or #8 are matched to the right sieve. Rows named Gsb, absorption, loose (LUW) or rodded (RUW) unit weight are picked up too."),
     ta, h("label", { class: "row", style: "margin:8px 0;font-size:13.5px" }, ret, "My values are cumulative % retained (convert to % passing)"), prev,
     h("div", { class: "row", style: "margin-top:14px" }, h("span", { class: "spacer" }), h("button", { class: "btn", onclick: () => d.close() }, "Cancel"),
       h("button", { class: "btn primary", onclick: () => {
@@ -882,7 +910,7 @@ function renderCriteria(page) {
   nmasSel.addEventListener("change", () => { m.settings.nmas_override = num(nmasSel.value); m.bailey_ranges = null; changed({ now: true }); setTimeout(render, 400); });
   unitSel.addEventListener("change", () => edit(["settings", "units"], unitSel.value));
   page.append(h("div", { class: "head" }, h("div", {}, h("h1", {}, "Criteria"),
-    h("p", { class: "intro" }, "What a good trial looks like for this mix. Pick the mix type and NMAS first. Typical Bailey values for that type load below, and you can change any of them. Leave a box blank to ignore it."))));
+    h("p", { class: "intro" }, "Pick the mix type and NMAS, then set your targets. Typical Bailey values load for that type. Leave a box blank to ignore it."))));
   const banner = h("div", { class: "banner", id: "type-banner" });
   page.append(h("section", { class: "card topcard" },
     h("div", { class: "fgrid five" },
@@ -891,9 +919,7 @@ function renderCriteria(page) {
       h("label", { class: "f" }, h("span", {}, "Binder Gb"), numInput(["settings", "gb"])),
       h("label", { class: "f" }, h("span", {}, "Fiber, % of total mix"), numInput(["settings", "fiber_pct"], { placeholder: "none" })),
       h("label", { class: "f" }, h("span", {}, "Units"), unitSel)),
-    banner,
-    h("label", { class: "f", style: "margin-top:12px" }, h("span", {}, "Notes"),
-      (() => { const t = h("textarea", { rows: 2 }); t.value = m.notes || ""; t.addEventListener("input", () => edit(["notes"], t.value)); return t; })())));
+    banner));
 
   page.append(specCard());
   const left = h("div", { class: "col" }), right = h("div", { class: "col" });
@@ -901,10 +927,13 @@ function renderCriteria(page) {
 
   // volumetric targets
   const vol = [["vma", "VMA, %", "e.g. 17.0"], ["va", "Air voids, %", "e.g. 3.5"], ["pb_min", "Minimum binder, %", "optional"],
-    [["vfa", 0], "VFA min, %", "optional"], [["vfa", 1], "VFA max, %", "optional"], ["vcadrc", "VCA dry-rodded, %", "once measured", "vca"], ["vma_tol", "Tune binder once VMA is within ±", "0.3", "phase"]];
+    [["vfa", 0], "VFA min, %", "optional"], [["vfa", 1], "VFA max, %", "optional"], ["vma_tol", "VMA tolerance, ± %", "0.3", "phase"]];
   left.append(h("section", { class: "card" }, h("h2", {}, "Volumetric targets"), h("p", { class: "hint", id: "vma-hint" }, "The search aims for VMA. Binder is then set for the air voids."),
-    h("div", { class: "fgrid three" }, vol.map(([k, t, ph, g]) => h("label", { class: "f" }, h("span", {}, t, g ? tip(g) : null), numInput(["targets"].concat(k), { placeholder: ph })))),
-    vcaBreakField()));
+    h("div", { class: "fgrid three" }, vol.map(([k, t, ph, g]) => h("label", { class: "f" }, h("span", {}, t, g ? tip(g) : null), numInput(["targets"].concat(k), { placeholder: ph }))))));
+
+  left.append(fold("vca", h("div", { class: "cardhead" }, h("h2", {}, "VCA check"), h("span", { class: "hint" }, `coarse fraction on ${vcaSieveName(vcaSieve())}`)),
+    h("div", { class: "fgrid two" }, vcaBreakField(), h("label", { class: "f" }, h("span", {}, "VCA dry-rodded, %", tip("vca")), numInput(["targets", "vcadrc"], { placeholder: "once measured" }))),
+    h("p", { class: "hint" }, `VCAmix and the VCA check use the coarse fraction retained on ${vcaSieveName(vcaSieve())}. Measure the dry-rodded unit weight on the same fraction. The Bailey ratios still use the PCS.`)));
 
   // Bailey ranges
   const rb = h("tbody", { id: "ranges-body" });
@@ -928,20 +957,22 @@ function renderCriteria(page) {
     h("td", { class: "soft" }, numInput(["control_points", s, "soft_min"], { grid: [r, 2, "cp"] })),
     h("td", { class: "soft" }, numInput(["control_points", s, "soft_max"], { grid: [r, 3, "cp"] })))));
   right.append(h("section", { class: "card" }, h("div", { class: "cardhead" }, h("h2", {}, "Gradation limits"), h("span", { id: "band-btn" })),
-    h("p", { class: "hint" }, "Control points are hard limits. Soft targets are where you would like a sieve to land, for example 22 to 24% on #8."),
+    h("p", { class: "hint" }, "Control points are hard limits. The search never crosses them."),
     h("div", { id: "cp-preview" }),
-    h("table", { class: "grid compact" }, h("thead", {}, h("tr", {}, h("th", { class: "rowh" }, "Sieve"), h("th", {}, "Control min"), h("th", {}, "Control max"), h("th", { class: "softh" }, "Soft min", tip("soft")), h("th", { class: "softh" }, "Soft max"))), cpBody),
-    h("p", { class: "hint" }, "Paste columns straight from Excel into the first box.")));
+    h("table", { class: "grid compact cps", id: "cp-table" }, h("thead", {}, h("tr", {}, h("th", { class: "rowh" }, "Sieve"), h("th", {}, "Control min"), h("th", {}, "Control max"), h("th", { class: "softh" }, "Soft min", tip("soft")), h("th", { class: "softh" }, "Soft max"))), cpBody),
+    h("div", { class: "row note" }, h("button", { class: "btn link", id: "soft-btn", onclick: () => { S.softOpen = !softOpen(); S.refresh(); } }), h("span", { class: "hint" }, "Paste columns straight from Excel into the first box."))));
 
   // practical limits
   const pr = practicalUI(true);
   const cb = (key, val, label) => { const i = h("input", { type: "checkbox", checked: val ? true : null }); i.addEventListener("change", () => edit(["search", key], i.checked)); return h("label", { class: "check" }, i, h("span", {}, label)); };
-  right.append(h("section", { class: "card" }, h("h2", {}, "Practical limits"), h("p", { class: "hint" }, "What the plant can actually feed."),
+  left.append(fold("limits", h("div", { class: "cardhead" }, h("h2", {}, "Practical limits"), h("span", { class: "hint" }, pr.min_pile_pct > 0 ? `stockpiles at least ${fmt(pr.min_pile_pct, 0)}%` : "what the plant can feed")),
     h("label", { class: "check" }, h("span", {}, "A stockpile is 0% or at least"), numInput(["search", "min_pile_pct"], { cls: "tiny", label: "Minimum stockpile percent" }), h("span", {}, "%"), tip("minpile")),
     cb("min_fillers", pr.min_fillers, "Apply that minimum to fillers too"),
     cb("one_fine", pr.one_fine, "Prefer one fine aggregate. Two are kept only when it clearly helps."),
-    cb("lock_small_fillers", pr.lock_small_fillers, "Keep fillers at 2% or less fixed unless I unlock them")),
-    h("div", { class: "continue" }, h("button", { class: "btn primary", onclick: () => { S.tab = "trials"; render(); } }, "Next: Trials →")));
+    cb("lock_small_fillers", pr.lock_small_fillers, "Keep fillers at 2% or less fixed unless I unlock them")));
+  left.append(fold("notes", h("div", { class: "cardhead" }, h("h2", {}, "Notes"), h("span", { class: "hint ell" }, (m.notes || "").trim().split("\n")[0])),
+    (() => { const x = h("textarea", { rows: 3, "aria-label": "Notes" }); x.value = m.notes || ""; x.addEventListener("input", () => edit(["notes"], x.value)); return x; })()));
+  page.append(h("div", { class: "continue" }, h("button", { class: "btn primary", onclick: () => { S.tab = "trials"; render(); } }, "Next: Trials →")));
 
   S.refresh = () => {
     const ti = typeInfo(), dr = S.an?.default_ranges || {}, nm = S.an?.nmas, isFG = mixType() === "fg";
@@ -951,7 +982,7 @@ function renderCriteria(page) {
     banner.innerHTML = "";
     banner.append(h("span", { class: "grow" }, "Typical values loaded for ", h("b", {}, `${typeLabel()}${nm ? ", " + nm + " mm" : ""}`), ": ",
       c ? `control sieves ${[c.half, c.pcs, c.scs, c.tcs].filter((x) => x != null).join(", ")} mm${isFG ? ` (new sieves; original PCS ${c.coarse_pcs} mm)` : ""}, ` : "control sieves once the NMAS is known, ",
-      `coarse unit weight ${ti.uw_range[0]} to ${ti.uw_range[1]}% of ${ti.uw_ref.toUpperCase()}, fine unit weight 100% of ${ti.fa_ref.toUpperCase()}, and the ${ti.label} rules of thumb.`),
+      `coarse unit weight ${ti.uw_range[0]} to ${ti.uw_range[1]}% of the ${UW_NAMES[ti.uw_ref]}, fine 100% of the ${UW_NAMES[ti.fa_ref]}, and the ${ti.label} rules of thumb.`),
       h("button", { class: "btn small", onclick: () => { m.bailey_ranges = null; m.rot_override = {}; changed({ now: true }); setTimeout(render, 350); } }, "Reset to typical"),
       h("button", { class: "btn link", onclick: () => { S.tab = "reference"; render(); } }, "All mix types"));
     $("#ranges-for").textContent = `typical for ${ti.label}${nm ? ", " + nm + " mm" : ""}`;
@@ -997,10 +1028,16 @@ function renderCriteria(page) {
       Object.entries(S.an.band.limits).forEach(([s, [lo, hi]]) => { const k = allSieves().find((x) => Math.abs(+x - +s) < 1e-9); if (!k) return; m.control_points[k] = { ...(m.control_points[k] || {}), min: lo, max: hi }; });
       changed({ now: true }); setTimeout(render, 350); toast(`${S.an.band.name} band loaded as control points`);
     } }, `Load ${S.an.band.name} band`));
+    const ns = softCount(), so = softOpen();
+    $("#cp-table").classList.toggle("nosoft", !so);
+    $("#soft-btn").textContent = so ? "Hide soft targets" : ns ? `Show soft targets (${ns} set)` : "Add soft targets";
     const pv = $("#cp-preview"); pv.innerHTML = "";
     pv.append(h("div", { class: "chart small", html: gradChart({ series: [], nmas: S.an?.nmas, cps: m.control_points, compact: true }) }));
   };
 }
+// Soft targets stay out of the way until there are some, or the user asks for them
+const softCount = () => Object.values(S.mix.control_points || {}).filter((c) => c && (num(c.soft_min) != null || num(c.soft_max) != null)).length;
+const softOpen = () => S.softOpen ?? softCount() > 0;
 function applySpec(quiet) {
   const fs = spec(); if (!fs) return;
   const m = S.mix;
@@ -1068,8 +1105,7 @@ function vcaBreakField() {
     h("option", { value: "aashto", selected: cur === "aashto" ? true : null }, `AASHTO R 46 break point${VCA_BREAK_AASHTO[n] ? ", " + vcaSieveName(VCA_BREAK_AASHTO[n]) : ""}`),
     allSieves().filter((k) => +k <= 9.5 && +k >= 1.18).map((k) => h("option", { value: String(+k), selected: cur !== "pcs" && cur !== "aashto" && Math.abs(+cur - +k) < 1e-9 ? true : null }, `Other: ${vcaSieveName(k)}`)));
   sel.addEventListener("change", () => { S.mix.settings.vca_sieve = sel.value; changed({ now: true }); setTimeout(render, 400); });
-  return h("div", { class: "vcabreak" }, h("label", { class: "f" }, h("span", {}, "VCA break sieve", tip("vcabreak")), sel),
-    h("p", { class: "hint" }, `VCAmix and the VCA check use the coarse fraction retained on ${vcaSieveName(vcaSieve())}. Measure the dry-rodded unit weight on the same fraction. The Bailey ratios still use the PCS.`));
+  return h("label", { class: "f" }, h("span", {}, "VCA break sieve", tip("vcabreak")), sel);
 }
 async function runFit() {
   try { S.fit = await api("/api/fit", { mix: S.mix }); }
@@ -1136,7 +1172,7 @@ function scheduleSave() { clearTimeout(changed._s); changed._s = setTimeout(save
 function renderTrials(page) {
   page.classList.add("three");
   const rail = h("aside", { class: "rail" }), main = h("section", { class: "main" }), side = h("aside", { class: "side" });
-  page.append(rail, main, side);
+  page.append(rail, main, side, mixTools("phoneonly"));
   const T = S.mix.trials;
   if (readySlots().length < 2) {
     main.append(h("h1", {}, "Trials"), h("div", { class: "notice" }, "Add at least two stockpiles with a name and a Gsb in Stockpiles first."));
@@ -1156,15 +1192,14 @@ function renderTrials(page) {
     h("div", { class: "row" }, nameIn, h("span", { class: "status " + st.toLowerCase(), id: "t-status" }, st), h("span", { class: "phase", id: "t-phase" })),
     h("div", { class: "row" }, h("span", { class: "hint" }, refT ? `Planned from ${refT.label}${t.option ? ", " + optTitle(t.option) : ""}.` : t.source === "bailey" ? "Built from Bailey inputs." : "Blend entered by you."),
       h("span", { class: "spacer" }), h("button", { class: "btn link danger", onclick: () => removeTrial(t.id) }, "Delete trial"))));
-  const subs = [["blend", "1 Blend and binder"], ["lab", "2 Lab results"], ["results", "3 Results"]];
-  const subDone = { blend: Math.abs(pctSum(t.pct) - 100) <= 0.05 && num(t.results?.pb) != null, lab: isTested(t.id), results: isTested(t.id) };
+  const subs = [["blend", "1 Blend and binder"], ["test", "2 Test and results"]];
+  const subDone = { blend: Math.abs(pctSum(t.pct) - 100) <= 0.05 && num(t.results?.pb) != null, test: isTested(t.id) };
   main.append(h("div", { class: "subtabs", role: "tablist" }, subs.map(([k, l]) => h("button", { role: "tab", "aria-selected": S.sub === k ? "true" : "false", onclick: () => { S.sub = k; render(); } },
-    h("i", { class: "si " + (subDone[k] ? "done" : "") }), l))));
+    h("i", { class: "si " + (subDone[k] ? "done" : ""), id: "si-" + k }), l))));
   const body = h("div", { class: "subbody" });
   main.append(body);
   if (S.sub === "blend") renderBlend(body, side, t);
-  else if (S.sub === "lab") renderLab(body, side, t);
-  else renderResults(body, side, t);
+  else renderTest(body, side, t);
 }
 function optTitle(k) { return { balanced: "Recommended", coarse: "Coarse volume first", fines: "Fines and filler first", bailey: "Bailey targets first", binder: "Binder only" }[k] || k; }
 
@@ -1172,32 +1207,45 @@ function railLine(t) {
   const a = anTrial(t.id), v = a?.volumetrics || {};
   if (v.complete) return `VMA ${fmt(v.vma, 1)}, Va ${fmt(v.va, 1)}, Pb ${fmt(v.pb, 1)}`;
   const p = S.live[t.id]?.pred || t.prediction;
-  if (p && Math.abs(pctSum(t.pct) - 100) <= 0.05) return `Predicted VMA ${fmt(p.vma, 1)} at Pb ${fmt(num(t.results?.pb) ?? p.pb, 1)}`;
+  if (p && Math.abs(pctSum(t.pct) - 100) <= 0.05) return `Predicted VMA ${fmt(p.vma, 1)}, Pb ${fmt(num(t.results?.pb) ?? p.pb, 1)}`;
   return `Blend totals ${fmt(pctSum(t.pct), 1)}%`;
 }
+const pickTrial = (id) => { S.sel = id; S.sub = isTested(id) ? "test" : "blend"; render(); };
+function mixTools(cls = "") {
+  return h("div", { class: "railtools " + cls },
+    h("button", { class: "btn link", onclick: downloadMix }, "Download mix file"),
+    h("button", { class: "btn link danger", onclick: deleteMix }, "Delete mix"));
+}
 function renderRail(rail) {
+  if (rail.contains(document.activeElement) && document.activeElement.tagName === "SELECT") return;   // the list is open on a phone
+  const open = !!$("details.menu[open]", rail), T = S.mix.trials || [];
   rail.innerHTML = "";
   rail.append(h("div", { class: "railhead" }, "Trials"));
-  (S.mix.trials || []).forEach((t) => {
+  T.forEach((t) => {
     const st = trialStatus(t);
-    rail.append(h("button", { class: "tcard" + (t.id === S.sel ? " sel" : ""), onclick: () => { S.sel = t.id; S.sub = isTested(t.id) ? "results" : "blend"; render(); } },
+    rail.append(h("button", { class: "tcard" + (t.id === S.sel ? " sel" : ""), "aria-current": t.id === S.sel ? "true" : null, onclick: () => pickTrial(t.id) },
       h("span", { class: "row" }, h("b", {}, t.label || t.id), h("span", { class: "status " + st.toLowerCase() }, st)),
       h("span", { class: "line" }, railLine(t))));
   });
-  if (!(S.mix.trials || []).length) rail.append(h("div", { class: "empty" }, "No trials yet. Your first one will appear here."));
-  const T = testedAn();
-  if (T.length) rail.append(h("button", { class: "btn primary block", onclick: () => planNext(isTested(S.sel) ? S.sel : null) }, "Plan next trial"));
-  rail.append(h("button", { class: "btn block", onclick: () => startTrial("bailey") }, T.length ? "New trial from Bailey inputs" : "Generate Trial 1"),
-    h("button", { class: "btn link block", onclick: () => startTrial("mass") }, "Enter a blend yourself"));
-  rail.append(h("div", { class: "railtools" },
-    h("button", { class: "btn link", onclick: downloadMix }, "Download mix file"),
-    h("button", { class: "btn link danger", onclick: deleteMix }, "Delete mix")));
+  if (!T.length) rail.append(h("div", { class: "empty" }, "No trials yet. Your first one will appear here."));
+  else {
+    // phones: the cards become one list
+    const sel = h("select", { class: "railsel", "aria-label": "Trial" }, T.map((t) => h("option", { value: t.id, selected: t.id === S.sel ? true : null }, `${t.label || t.id}, ${trialStatus(t).toLowerCase()}`)));
+    sel.addEventListener("change", () => { sel.blur(); pickTrial(sel.value); });
+    const tested = testedAn(), from = isTested(S.sel) ? S.sel : tested[tested.length - 1]?.id;
+    const m = menu("New trial", [
+      from ? [`Plan from ${trialById(from)?.label || from}`, () => planNext(from)] : ["Plan from a tested trial", null],
+      ["Start from Bailey inputs", () => startTrial("bailey")], ["Type a blend", () => startTrial("mass")]], "primary");
+    m.open = open;
+    rail.append(h("div", { class: "railact" }, sel, m));
+  }
+  rail.append(mixTools());
 }
 
 function renderFirstTrial(main, side) {
   main.append(h("h1", {}, "Trial 1"), h("p", { class: "intro" }, "Two ways to start. Either way you can change any pile and the binder before you save."),
     h("section", { class: "card accent" }, h("h2", {}, "Generate Trial 1 from Bailey inputs"),
-      h("p", {}, `Set the coarse unit weight (typical ${typeInfo().uw_range[0]} to ${typeInfo().uw_range[1]}% of ${typeInfo().uw_ref.toUpperCase()} for ${typeInfo().label}), how the piles share each fraction by volume, and the #200 target. The tool does the volume blend, the same steps as the Bailey volume blending sheet.`),
+      h("p", {}, `Set the coarse unit weight (typical ${typeInfo().uw_range[0]} to ${typeInfo().uw_range[1]}% of the ${UW_NAMES[typeInfo().uw_ref]} for ${typeInfo().label}), how the piles share each fraction by volume, and the #200 target. The tool does the volume blend, the same steps as the Bailey volume blending sheet.`),
       h("button", { class: "btn primary", onclick: () => startTrial("bailey") }, "Generate Trial 1")),
     h("section", { class: "card" }, h("h2", {}, "Or enter a blend you already have"),
       h("p", {}, "For example a blend adapted from an existing design. You can paste the percentages from Excel."),
@@ -1212,8 +1260,7 @@ function renderFirstTrial(main, side) {
 function renderBlend(body, side, t) {
   const tested = isTested(t.id);
   if (tested) {
-    body.append(h("div", { class: "notice teal" }, "This trial is tested. Changes here correct its record. To try a different blend, plan a new trial.",
-      h("button", { class: "btn small", style: "margin-left:12px", onclick: () => planNext(t.id) }, "Plan next trial from this one")));
+    body.append(h("div", { class: "notice teal" }, "This trial is tested. Changes here correct its record. To try a different blend, use New trial."));
   }
   const T = testedAn().filter((a) => a.id !== t.id);
   if (!tested) {
@@ -1299,23 +1346,25 @@ function massBlock(t, tested) {
     bal.addEventListener("change", () => { t.balance = s; changed(); render(); });
     return h("tr", { class: t.balance === s && !tested ? "isbal" : null },
       h("th", { class: "rowh" }, h("i", { class: "sw", style: `background:${slotColor(s)}` }), matName(s), h("small", {}, SLOT_NAMES[s])),
-      ref ? h("td", { class: "calc" }, fmt(num(ref.pct?.[s]) || 0, 1)) : null,
+      ref ? h("td", { class: "calc refcol" }, fmt(num(ref.pct?.[s]) || 0, 1)) : null,
       h("td", { class: "stepper" }, tested ? inp : [h("button", { class: "stp", "aria-label": `Less ${matName(s)}`, disabled: t.locks?.[s] ? true : null, onclick: () => step(-0.5) }, "−"), inp, h("button", { class: "stp", "aria-label": `More ${matName(s)}`, disabled: t.locks?.[s] ? true : null, onclick: () => step(0.5) }, "+")]),
-      ref ? h("td", { class: "calc delta", id: "d-" + s }, "") : null,
+      ref ? h("td", { class: "calc delta deltacol", id: "d-" + s }, "") : null,
       !tested ? h("td", { class: "ctr" }, lock) : null,
       !tested ? h("td", { class: "ctr" }, bal) : null);
   });
   box.append(h("table", { class: "grid blend" },
-    h("thead", {}, h("tr", {}, h("th", { class: "rowh" }, "Stockpile"), ref ? h("th", {}, ref.label) : null, h("th", { class: "ctr" }, tested ? "%" : `${t.label}, %`), ref ? h("th", {}, "Change") : null, !tested ? h("th", { class: "ctr" }, "Lock") : null, !tested ? h("th", { class: "ctr" }, "Balance", tip("balance")) : null)),
-    h("tbody", {}, rows, h("tr", { class: "total" }, h("th", { class: "rowh" }, "Total"), ref ? h("td", { class: "calc" }, "100.0") : null, h("td", { class: "calc strong", id: "blend-total" }, ""), h("td", { colspan: 3, id: "blend-fix" })))));
+    h("thead", {}, h("tr", {}, h("th", { class: "rowh" }, "Stockpile"), ref ? h("th", { class: "refcol" }, ref.label) : null, h("th", { class: "ctr pc" }, tested ? "%" : `${t.label}, %`), ref ? h("th", { class: "deltacol" }, "Change") : null, !tested ? h("th", { class: "ctr" }, "Lock") : null, !tested ? h("th", { class: "ctr" }, "Balance", tip("balance")) : null)),
+    h("tbody", {}, rows, h("tr", { class: "total" }, h("th", { class: "rowh" }, "Total"), ref ? h("td", { class: "calc refcol" }, "100.0") : null, h("td", { class: "calc strong", id: "blend-total" }, "")))), h("p", { class: "blendfix", id: "blend-fix" }));
   const [small, mn] = smallPiles(t.pct, t.locks);
   if (small.length) box.append(h("p", { class: "warnline" }, small.map(([s, x]) => `${matName(s)} is ${fmt(x, 1)}%, below your ${fmt(mn, 1)}% practical minimum.`).join(" ")));
   return box;
 }
 function setPile(t, s, v, old, tested, setLast) {
+  // the balance pile keeps a full blend at 100; while a blend is still being typed in, nothing else moves
+  const full = Math.abs(pctSum({ ...t.pct, [s]: old || 0 }) - 100) <= 0.05;
   t.pct[s] = v == null ? 0 : v;
   const bal = t.balance;
-  if (!tested && bal && bal !== s && !t.locks?.[bal] && v != null) {
+  if (full && !tested && bal && bal !== s && !t.locks?.[bal] && v != null) {
     const nb = Math.max(0, +((num(t.pct[bal]) || 0) + (old || 0) - v).toFixed(1));
     t.pct[bal] = nb;
     const bi = $(`input.pct[data-slot="${bal}"]`); if (bi) bi.value = fmt(nb, 1);
@@ -1341,7 +1390,7 @@ function updateMassCalc(t) {
   const ref = t.ref ? trialById(t.ref) : null;
   if (ref) readySlots().forEach((s) => {
     const d = (num(t.pct[s]) || 0) - (num(ref.pct?.[s]) || 0), c = $("#d-" + s); if (!c) return;
-    c.textContent = Math.abs(d) < 0.05 ? "-" : sgn(d, 1); c.className = "calc delta " + (d > 0.05 ? "up" : d < -0.05 ? "down" : "");
+    c.textContent = Math.abs(d) < 0.05 ? "-" : sgn(d, 1); c.className = "calc delta deltacol " + (d > 0.05 ? "up" : d < -0.05 ? "down" : "");
   });
 }
 
@@ -1545,7 +1594,7 @@ function baileyBars(refA, A) {
   return out;
 }
 
-/* ---------- lab results */
+/* ---------- test values and results */
 function labOf(t) {
   t.results = t.results || {};
   const r = t.results;
@@ -1560,105 +1609,95 @@ function labOf(t) {
   while (r.gmm.length < 2) r.gmm.push(null);
   return L;
 }
-function renderLab(body, side, t) {
-  const L = labOf(t), idx = S.mix.trials.indexOf(t), R = ["trials", idx, "results"];
-  body.append(h("p", { class: "intro" }, "What you measured for this trial. The results update as you type."), h("div", { id: "lab-checks" }));
-  body.append(h("section", { class: "card" }, h("h2", {}, "Mix and compaction"),
+const avg = (a) => { const x = a.map(num).filter((v) => v != null); return x.length ? x.reduce((p, q) => p + q, 0) / x.length : null; };
+// The boxes are made once and only the numbers around them are redrawn, so typing is never interrupted.
+function renderTest(body, side, t) {
+  const L = labOf(t), idx = S.mix.trials.indexOf(t), R = ["trials", idx, "results"], sma = mixType() === "sma";
+  const kpi = (id, k) => h("div", { class: "kpi", id: "k-" + id }, h("span", { class: "k" }, k), h("b", {}, "-"), h("span", { class: "n" }));
+  body.append(h("div", { id: "lab-checks" }),
+    h("div", { class: "kpis four" }, kpi("vma", "VMA"), kpi("va", "Air voids"), kpi("vfa", "VFA"),
+      h("div", { class: "kpi", id: "k-pb" }, h("label", { class: "k", for: "pb-in" }, "Binder tested, Pb %"), numInput(R.concat("pb"), { cls: "pbin", label: "Binder content Pb, %" }), h("span", { class: "n" }))));
+  $("#k-pb input", body).id = "pb-in";
+  const addRow = (fn) => () => { fn(); changed({ now: true }); render(); };
+  const spec1 = h("tbody", {}), spec2 = h("tbody", {}), gb = h("tbody", {});
+  L.spec.forEach((s, i) => {
+    spec1.append(h("tr", {}, h("th", { class: "rowh" }, `Specimen ${i + 1}`), h("td", {}, numInput(R.concat(["gmb", i]), { grid: [i, 0, "spec" + idx], cls: "result", label: `Gmb, specimen ${i + 1}` })), h("td", { class: "calc", id: "sva-" + i }, "-")));
+    spec2.append(h("tr", {}, h("th", { class: "rowh" }, `Specimen ${i + 1}`), h("td", {}, numInput(R.concat(["lab", "spec", i, "h"]), { grid: [i, 1, "spec" + idx], label: `Height, specimen ${i + 1}` })), h("td", {}, numInput(R.concat(["lab", "spec", i, "mass"]), { grid: [i, 2, "spec" + idx], label: `Mass, specimen ${i + 1}` }))));
+  });
+  t.results.gmm.forEach((g, i) => gb.append(h("tr", {}, h("th", { class: "rowh" }, `Sample ${i + 1}`), h("td", {}, numInput(R.concat(["gmm", i]), { grid: [i, 0, "gmm" + idx], cls: "result", label: `Gmm, sample ${i + 1}` })))));
+  body.append(h("div", { class: "testpair" },
+    h("section", { class: "card" }, h("div", { class: "cardhead" }, h("h2", {}, "Compacted specimens"), h("span", { class: "hint", id: "gmb-avg" })),
+      h("table", { class: "grid compact" }, h("thead", {}, h("tr", {}, h("th", { class: "rowh" }, ""), h("th", {}, "Gmb"), h("th", {}, "Air voids, %"))), spec1),
+      h("div", { class: "row note" }, h("button", { class: "btn link", onclick: addRow(() => { L.spec.push({ h: null, mass: null }); t.results.gmb.push(null); }) }, "Add a specimen"),
+        L.spec.length > 1 ? h("button", { class: "btn link", onclick: addRow(() => { L.spec.pop(); t.results.gmb.pop(); }) }, "Remove last") : null),
+      h("p", { class: "warnline", id: "gmb-note", hidden: true })),
+    h("section", { class: "card" }, h("div", { class: "cardhead" }, h("h2", {}, "Maximum gravity"), h("span", { class: "hint", id: "gmm-avg" })),
+      h("table", { class: "grid compact" }, h("thead", {}, h("tr", {}, h("th", { class: "rowh" }, ""), h("th", {}, "Gmm"))), gb),
+      h("div", { class: "row note" }, h("button", { class: "btn link", onclick: addRow(() => t.results.gmm.push(null)) }, "Add a sample"),
+        t.results.gmm.length > 1 ? h("button", { class: "btn link", onclick: addRow(() => t.results.gmm.pop()) }, "Remove last") : null))));
+  body.append(fold("labmore", h("div", { class: "cardhead" }, h("h2", {}, "More inputs"), h("span", { class: "hint", id: "more-note" })),
     h("div", { class: "fgrid four labgrid" },
-      h("label", { class: "f" }, h("span", {}, "Binder content Pb, %"), numInput(R.concat("pb"))),
       h("label", { class: "f" }, h("span", {}, "Gyrations, Ndes"), numInput(R.concat(["lab", "ndes"]), { placeholder: spec() ? `${spec().it.nd} (${spec().A.name})` : "e.g. 75" })),
-      h("label", { class: "f" }, h("span", {}, "Compaction temp, °C"), numInput(R.concat(["lab", "temp"]), { placeholder: "optional" })),
-      h("label", { class: "f" }, h("span", {}, `DRUW (+${vcaSieveShort()}), ${unitLabel()}`, tip("druw")), numInput(R.concat("druw"), { placeholder: "optional" }))),
-    h("p", { class: "calcnote", id: "vcadrc-calc" })));
-  const sma = mixType() === "sma";
-  const optCard = (h("details", { class: "card more opt", open: sma || num(t.results?.lab?.draindown) != null ? true : null },
-    h("summary", {}, h("span", { class: "t" }, "Optional tests"), h("span", { class: "hint" }, sma ? "draindown, recommended for SMA" : "draindown")),
-    h("div", { class: "fgrid four" },
-      h("label", { class: "f" }, h("span", {}, "Draindown, %", tip("draindown")), numInput(R.concat(["lab", "draindown"]), { placeholder: "optional" })),
-      h("p", { class: "hint span3" }, "AASHTO T 305, basket method, at the expected production temperature. AASHTO M 325 limits SMA to 0.3%. If it is high, add or change the fiber or check the binder content."))));
-  const sb = h("tbody", {});
-  L.spec.forEach((s, i) => sb.append(h("tr", {}, h("th", { class: "rowh" }, `Specimen ${i + 1}`),
-    h("td", {}, numInput(R.concat(["gmb", i]), { grid: [i, 0, "spec" + idx], cls: "result" })),
-    h("td", {}, numInput(R.concat(["lab", "spec", i, "h"]), { grid: [i, 1, "spec" + idx] })),
-    h("td", {}, numInput(R.concat(["lab", "spec", i, "mass"]), { grid: [i, 2, "spec" + idx] })), h("td", { class: "calc", id: "sva-" + i }, "-"))));
-  body.append(h("section", { class: "card" }, h("h2", {}, "Compacted specimens"),
-    h("table", { class: "grid compact" }, h("thead", {}, h("tr", {}, h("th", { class: "rowh" }, ""), h("th", {}, "Gmb"), h("th", {}, "Height, mm"), h("th", {}, "Mass, g"), h("th", {}, "Air voids, %"))), sb),
-    h("div", { class: "row note" }, h("button", { class: "btn link", onclick: () => { L.spec.push({ h: null, mass: null }); t.results.gmb.push(null); changed(); render(); } }, "Add a specimen"),
-      L.spec.length > 1 ? h("button", { class: "btn link", onclick: () => { L.spec.pop(); t.results.gmb.pop(); changed({ now: true }); render(); } }, "Remove last") : null,
-      h("span", { class: "hint", id: "gmb-note" }))));
-  const gb = h("tbody", {});
-  t.results.gmm.forEach((g, i) => gb.append(h("tr", {}, h("th", { class: "rowh" }, `Sample ${i + 1}`), h("td", {}, numInput(R.concat(["gmm", i]), { grid: [i, 0, "gmm" + idx], cls: "result" })))));
-  body.append(h("section", { class: "card" }, h("h2", {}, "Maximum specific gravity"),
-    h("table", { class: "grid compact narrow" }, h("thead", {}, h("tr", {}, h("th", { class: "rowh" }, ""), h("th", {}, "Gmm"))), gb),
-    h("div", { class: "row note" }, h("button", { class: "btn link", onclick: () => { t.results.gmm.push(null); changed(); render(); } }, "Add a sample"),
-      t.results.gmm.length > 1 ? h("button", { class: "btn link", onclick: () => { t.results.gmm.pop(); changed({ now: true }); render(); } }, "Remove last") : null)));
-  body.append(optCard);
+      h("label", { class: "f" }, h("span", {}, "Compaction temperature, °C"), numInput(R.concat(["lab", "temp"]))),
+      h("label", { class: "f" }, h("span", {}, `Dry-rodded unit weight on ${vcaSieveShort()}, ${unitLabel()}`, tip("druw")), numInput(R.concat("druw"))),
+      h("label", { class: "f" }, h("span", {}, "Draindown, %", tip("draindown")), numInput(R.concat(["lab", "draindown"])))),
+    h("p", { class: "calcnote", id: "vcadrc-calc" }),
+    h("table", { class: "grid compact narrow", style: "margin-top:12px" }, h("thead", {}, h("tr", {}, h("th", { class: "rowh" }, ""), h("th", {}, "Height, mm"), h("th", {}, "Mass, g"))), spec2),
+    h("p", { class: "hint" }, "Draindown: AASHTO T 305, basket method, at the expected production temperature. AASHTO M 325 limits SMA to 0.3%. If it is high, add or change the fiber or check the binder content.")));
+  const rest = h("div", { class: "subbody", id: "res-rest" });
+  body.append(rest);
   const upd = () => {
-    const lc = $("#lab-checks"); if (lc) { lc.innerHTML = ""; const n = checkNotice(labChecks(t.id), "Check these values"); if (n) lc.append(n); }
-    const vc = $("#vcadrc-calc");
-    if (vc) {
-      const gca = anTrial(t.id)?.gca, dr = num(t.results?.druw), gw = S.an?.conv === 62.4 ? 62.3 : 998;
-      vc.textContent = dr && gca ? `VCA dry-rodded = ${fmt(100 * (gca * gw - dr) / (gca * gw), 1)}%, from DRUW and Gca ${fmt(gca, 3)} of the +${vcaSieveShort()} fraction.` : num(t.results?.vcadrc) ? `Entered earlier: VCA dry-rodded ${fmt(t.results.vcadrc, 1)}%` : "";
+    const a = anTrial(t.id), v = a?.volumetrics || {}, tg = S.mix.targets || {}, P = S.live[t.id]?.pred || t.prediction;
+    const lc = $("#lab-checks"); lc.innerHTML = "";
+    const n = checkNotice(labChecks(t.id), v.bad ? "These results cannot be right" : "Check these values"); if (n) lc.append(n);
+    const set = (id, val, note, cls) => { const e = $("#k-" + id); if (val != null) $("b", e).textContent = val; const x = $(".n", e); x.textContent = note; x.className = "n " + (cls || ""); };
+    const off = (x, t0) => t0 == null ? ["no target", ""] : Math.abs(x - t0) < 0.05 ? ["on target", "ok"] : [`${fmt(Math.abs(x - t0), 1)} ${x > t0 ? "above" : "below"} ${fmt(t0, 1)}`, Math.abs(x - t0) <= 0.2 ? "ok" : "off"];
+    const pbs = spec()?.pb, pb = num(t.results?.pb);
+    if (v.complete) {
+      set("vma", fmt(v.vma, 1) + "%", ...off(v.vma, num(tg.vma)));
+      set("va", fmt(v.va, 1) + "%", ...off(v.va, num(tg.va)));
+      set("vfa", fmt(v.vfa, 1) + "%", tg.vfa?.[0] != null || tg.vfa?.[1] != null ? `limits ${tg.vfa?.[0] ?? "..."} to ${tg.vfa?.[1] ?? "..."}` : "no limit set");
+    } else {
+      set("vma", "-", P ? `predicted ${fmt(P.vma, 1)}` : "needs Gmb");
+      set("va", "-", P && pb != null ? `predicted ${fmt(vaAtPb(P, pb), 1)}` : "needs Gmb and Gmm");
+      set("vfa", "-", "");
     }
-    const g = t.results.gmb.map(num).filter((x) => x != null);
-    const gm = t.results.gmm.map(num).filter((x) => x != null), gmA = gm.length ? gm.reduce((a2, b2) => a2 + b2, 0) / gm.length : null;
+    set("pb", null, pbs ? `${spec().label}: ${pbs[0]} to ${pbs[1]}%` : v.complete ? `effective ${fmt(v.pbe, 2)}, absorbed ${fmt(v.pba, 2)}` : pb == null ? "enter what you tested" : "",
+      pbs && pb != null ? (pb >= pbs[0] - 1e-9 && pb <= pbs[1] + 1e-9 ? "ok" : "off") : "");
+    const gca = a?.gca, dr = num(t.results?.druw), gw = S.an?.conv === 62.4 ? 62.3 : 998;
+    $("#vcadrc-calc").textContent = dr && gca ? `VCA dry-rodded = ${fmt(100 * (gca * gw - dr) / (gca * gw), 1)}%, from this unit weight and Gca ${fmt(gca, 3)} of the +${vcaSieveShort()} fraction.` : num(t.results?.vcadrc) ? `Entered earlier: VCA dry-rodded ${fmt(t.results.vcadrc, 1)}%` : "";
+    const g = t.results.gmb.map(num).filter((x) => x != null), gmA = avg(t.results.gmm), gbA = avg(t.results.gmb);
     t.results.gmb.forEach((x, i) => { const e = $("#sva-" + i); if (e) e.textContent = num(x) && gmA ? fmt(100 * (1 - num(x) / gmA), 1) : "-"; });
-    const note = $("#gmb-note");
-    if (note) note.textContent = g.length > 1 && Math.max(...g) - Math.min(...g) > 0.02 ? `Gmb spread is ${fmt(Math.max(...g) - Math.min(...g), 3)}. More than about 0.02 is worth a check.` : "";
+    $("#gmb-avg").textContent = gbA != null ? `Average ${fmt(gbA, 3)}` : ""; $("#gmm-avg").textContent = gmA != null ? `Average ${fmt(gmA, 3)}` : "";
+    const wide = g.length > 1 && Math.max(...g) - Math.min(...g) > 0.02, gn = $("#gmb-note");
+    gn.hidden = !wide; gn.textContent = wide ? `Gmb spread is ${fmt(Math.max(...g) - Math.min(...g), 3)}. More than about 0.02 is worth a check.` : "";
+    const L2 = t.results.lab, filled = [["gyrations", L2.ndes], ["temperature", L2.temp], ["dry-rodded unit weight", t.results.druw], ["draindown", L2.draindown], ["height", L2.spec.find((x) => num(x.h) != null)?.h], ["mass", L2.spec.find((x) => num(x.mass) != null)?.mass]].filter(([, x]) => num(x) != null).map(([k]) => k);
+    $("#more-note").textContent = filled.length ? `Entered: ${filled.join(", ")}` : sma ? "Optional. Draindown is recommended for SMA." : "Optional. Gyrations, temperature, height, mass.";
+    rest.innerHTML = "";
+    if (v.complete) rest.append(...resultCards(t, a));
     renderTrialSide(side, t);
     const st = trialStatus(t), se = $("#t-status"); if (se) { se.textContent = st; se.className = "status " + st.toLowerCase(); }
+    const tick = (k, on) => { const e = $("#si-" + k); if (e) e.className = "si" + (on ? " done" : ""); };
+    tick("test", isTested(t.id)); tick("blend", Math.abs(pctSum(t.pct) - 100) <= 0.05 && pb != null);
     const rail = $(".rail"); if (rail) renderRail(rail);
   };
   upd();
   S.refresh = upd;
 }
-
-/* ---------- results */
-function renderResults(body, side, t) {
-  const a = anTrial(t.id);
-  const v = a?.volumetrics || {};
-  const tg = S.mix.targets || {};
-  if (!v.complete) {
-    body.append(h("div", { class: "notice" }, "Enter the binder content, Gmb and Gmm in Lab results to see the results of this trial.",
-      h("button", { class: "btn small", style: "margin-left:12px", onclick: () => { S.sub = "lab"; render(); } }, "Open Lab results")));
-    renderTrialSide(side, t); S.refresh = () => renderTrialSide(side, t); return;
-  }
-  const off = (x, t0, d) => t0 == null ? ["no target", "plain"] : Math.abs(x - t0) < 0.05 ? ["on target", "ok"] : [`${fmt(Math.abs(x - t0), d)} ${x > t0 ? "above" : "below"} ${fmt(t0, d)}`, Math.abs(x - t0) <= (d === 1 ? 0.2 : 0.2) ? "ok" : "off"];
-  const vo = off(v.vma, num(tg.vma), 1), ao = off(v.va, num(tg.va), 1);
-  const vcad = num(t.results?.vcadrc) ?? num(tg.vcadrc);
-  const kp = [["VMA", fmt(v.vma, 1) + "%", vo[0], vo[1]], ["Air voids", fmt(v.va, 1) + "%", ao[0], ao[1]], ["VFA", fmt(v.vfa, 1) + "%", (tg.vfa?.[0] != null || tg.vfa?.[1] != null) ? `limits ${tg.vfa?.[0] ?? "..."} to ${tg.vfa?.[1] ?? "..."}` : "no limit set", "plain"],
-    ["Binder, Pb", fmt(v.pb, 1) + "%", spec()?.pb ? `${spec().label}: ${spec().pb[0]} to ${spec().pb[1]}%` : `effective ${fmt(v.pbe, 2)}%, absorbed ${fmt(v.pba, 2)}%`,
-      spec()?.pb ? (v.pb >= spec().pb[0] - 1e-9 && v.pb <= spec().pb[1] + 1e-9 ? "ok" : "off") : "plain"]];
-  const lc = checkNotice(labChecks(t.id), v.bad ? "These results cannot be right" : "Check these values");
-  if (lc) { lc.append(h("button", { class: "btn small", style: "margin-top:10px", onclick: () => { S.sub = "lab"; render(); } }, "Open Lab results")); body.append(lc); }
-  body.append(h("div", { class: "kpis four" }, kp.map(([k, val, n, c]) => h("div", { class: "kpi" }, h("span", { class: "k" }, k), h("b", {}, val), h("span", { class: "n " + c }, n)))));
-  body.append(moreVolumetrics(a));
-  const e = a.prediction_error;
-  if (t.prediction && e) {
-    body.append(h("section", { class: "card" }, h("h2", {}, "How the prediction did"),
-      h("div", { class: "fgrid three" },
-        h("div", {}, h("span", { class: "k" }, "VMA"), h("div", {}, h("b", {}, `Predicted ${fmt(t.prediction.vma, 1)}`), `, measured ${fmt(v.vma, 1)}. Off by ${fmt(Math.abs(e.vma), 1)}.`)),
-        h("div", {}, h("span", { class: "k" }, `Air voids at ${fmt(v.pb, 1)}% Pb`), h("div", {}, e.va_pred_at_actual_pb != null ? [h("b", {}, `Predicted ${fmt(e.va_pred_at_actual_pb, 1)}`), `, measured ${fmt(v.va, 1)}. Off by ${fmt(Math.abs(e.va), 1)}.`] : "-")),
-        h("div", {}, h("span", { class: "k" }, "What it means"), h("div", {}, Math.abs(e.vma) <= 0.5 ? "Inside the usual ±0.5% for the rules of thumb." : "Larger than the usual ±0.5%. After 3 tested trials, try fitting the rules of thumb in Criteria.")))));
-  }
-  const T0 = S.mix.trials || [], ti0 = T0.indexOf(t);
+function resultCards(t, a) {
+  const v = a.volumetrics, out = [], T0 = S.mix.trials || [], ti0 = T0.indexOf(t);
   const prevT = (t.ref && anTrial(t.ref)?.ratios) ? trialById(t.ref) : T0.slice(0, ti0).reverse().find((x) => anTrial(x.id)?.ratios);
-  body.append(h("section", { class: "card" }, h("div", { class: "cardhead" }, h("h2", {}, "Bailey values"), prevT ? h("span", { class: "hint" }, `${prevT.label} to ${t.label}`) : null),
-    baileyBars(prevT ? anTrial(prevT.id) : null, a), prevT ? null : h("p", { class: "hint" }, "Green band: your range from Criteria. The tick is this trial.")));
   const w = warnList(t, a, null);
-  if (w) body.append(h("section", { class: "card" }, h("h2", {}, "Gradation checks"), w));
-  const vt = num(tg.vma), onV = vt != null && Math.abs(v.vma - vt) <= tolVMA();
-  const nxt = (S.mix.trials.length + 1);
-  if (v.bad) { renderTrialSide(side, t); const rb = () => render(); rb.isRender = true; S.refresh = rb; return; }
-  body.append(h("section", { class: "next" }, h("div", { class: "grow" }, h("h2", {}, onV ? "VMA is on target: tune the binder" : `Next: plan Trial ${nxt}`),
-    h("p", {}, vt == null ? "Set a VMA target in Criteria so the tool knows where to aim." :
-      onV ? `VMA is within ±${tolVMA()} of ${fmt(vt, 1)}. Keep this blend and change the binder to reach ${fmt(tg.va, 1)}% air voids.` :
-        `VMA is ${fmt(Math.abs(v.vma - vt), 1)} ${v.vma > vt ? "above" : "below"} target, so the blend still needs a change. The tool suggests a blend and binder, and you can change any pile or the binder and watch the result update.`)),
-    h("div", { class: "col" }, h("button", { class: "btn primary", onclick: () => planNext(t.id, onV) }, onV ? "Binder only, next trial" : `Plan Trial ${nxt}`),
-      h("button", { class: "btn link", onclick: () => planNext(t.id, !onV) }, onV ? "Change the blend instead" : "Keep this blend, change binder only"))));
-  renderTrialSide(side, t);
-  const rr = () => render(); rr.isRender = true;
-  S.refresh = rr;
+  out.push(h("section", { class: "card" }, h("div", { class: "cardhead" }, h("h2", {}, "Bailey values and gradation"), prevT ? h("span", { class: "hint" }, `${prevT.label} to ${t.label}`) : null),
+    baileyBars(prevT ? anTrial(prevT.id) : null, a), prevT ? null : h("p", { class: "hint" }, "Green band: your range from Criteria. The tick is this trial."), w));
+  const e = a.prediction_error;
+  if (t.prediction && e) out.push(h("section", { class: "card" }, h("h2", {}, "How the prediction did"),
+    h("div", { class: "fgrid three" },
+      h("div", {}, h("span", { class: "k" }, "VMA"), h("div", {}, h("b", {}, `Predicted ${fmt(t.prediction.vma, 1)}`), `, measured ${fmt(v.vma, 1)}. Off by ${fmt(Math.abs(e.vma), 1)}.`)),
+      h("div", {}, h("span", { class: "k" }, `Air voids at ${fmt(v.pb, 1)}% Pb`), h("div", {}, e.va_pred_at_actual_pb != null ? [h("b", {}, `Predicted ${fmt(e.va_pred_at_actual_pb, 1)}`), `, measured ${fmt(v.va, 1)}. Off by ${fmt(Math.abs(e.va), 1)}.`] : "-")),
+      h("div", {}, h("span", { class: "k" }, "What it means"), h("div", {}, Math.abs(e.vma) <= 0.5 ? "Inside the usual ±0.5% for the rules of thumb." : "Larger than the usual ±0.5%. After 3 tested trials, try fitting the rules of thumb in Criteria.")))));
+  out.push(moreVolumetrics(a));
+  return out;
 }
 function moreVolumetrics(a) {
   const v = a.volumetrics || {}, x = v.extra || {}, ck = x.vca_check || {};
@@ -1708,8 +1747,8 @@ function specRows(v, x, row, grp, dd) {
     row("Air voids", fmt(v.va, 1) + "%", `design value ${fmt(fs.it.va, 1)}%${fs.it.vaTol ? " ± " + fs.it.vaTol : ""}${vaOk ? "" : `. Set the design binder where air voids are ${fmt(fs.it.va, 1)}%.`}`, vaOk ? "st-ok" : "")];
   if (fs.pb) r.push(row("Binder, Pb", fmt(v.pb, 2) + "%", `${fs.pb[0]} to ${fs.pb[1]}% (${fs.slag ? "slag" : "stone or gravel"})`, ok(v.pb >= fs.pb[0] - 1e-9 && v.pb <= fs.pb[1] + 1e-9)));
   if (fs.it.dust && x.dust_pbe != null) r.push(row("Dust proportion, P0.075/Pbe", fmt(x.dust_pbe, 2), `${fs.it.dust[0]} to ${fs.it.dust[1]}`, ok(x.dust_pbe >= fs.it.dust[0] - 1e-9 && x.dust_pbe <= fs.it.dust[1] + 1e-9)));
-  if (fs.it.draindown) r.push(row("Draindown", dd != null ? fmt(dd, 2) + "%" : "-", dd != null ? `${fs.it.draindown}% maximum` : `${fs.it.draindown}% maximum. Enter it under Lab results, Optional tests.`, dd != null ? ok(dd <= fs.it.draindown + 1e-9) : ""));
-  r.push(row("Gradation", "", "see Gradation checks: the band is loaded as control points", ""));
+  if (fs.it.draindown) r.push(row("Draindown", dd != null ? fmt(dd, 2) + "%" : "-", dd != null ? `${fs.it.draindown}% maximum` : `${fs.it.draindown}% maximum. Enter it under More inputs.`, dd != null ? ok(dd <= fs.it.draindown + 1e-9) : ""));
+  r.push(row("Gradation", "", "see the checks under Bailey values: the band is loaded as control points", ""));
   return r;
 }
 function renderTrialSide(side, t) {
@@ -1723,12 +1762,6 @@ function renderTrialSide(side, t) {
   const a = anTrial(t.id);
   if (a?.gradation) series.push({ name: t.label, grad: a[S.chartBasis === "volume" ? "gradation_volume" : "gradation"], cls: "cur", color: C_CUR });
   side.append(chartCard(series, S.an?.nmas));
-  if (a && S.sub === "lab") {
-    const v = a.volumetrics || {};
-    side.append(h("div", { class: "card" }, h("h2", {}, "From these numbers"),
-      [["Gmb, average", fmt(v.gmb, 3)], ["Gmm, average", fmt(v.gmm, 3)], ["Air voids", fmt(v.va, 1) + "%"], ["VMA", fmt(v.vma, 1) + "%"], ["VFA", fmt(v.vfa, 1) + "%"]].map(([k, x]) => h("div", { class: "kv" }, h("span", {}, k), h("b", {}, x))),
-      v.complete ? h("button", { class: "btn primary block", style: "margin-top:12px", onclick: () => { S.sub = "results"; render(); } }, "See full results") : h("p", { class: "hint" }, "The trial counts as tested once Pb, Gmb and Gmm are in.")));
-  }
 }
 
 /* ---------------------------------------------------------------- 4 Compare */
@@ -1900,7 +1933,7 @@ function chartCard(series, nmas, noTable) {
 }
 function gradChart({ series, nmas, cps, compact, big }) {
   const W = big ? 1180 : 580, L = big ? 150 : 46, R = big ? 28 : 16, T = compact ? 16 : 32, B = 46;
-  const PH = big ? 430 : (compact ? 300 : 390) - T - B;
+  const PH = big ? 430 : (compact ? 245 : 390) - T - B;
   const keys = sieves(), sv = keys.map(Number), n = sv.length;
   const pw = (d) => Math.pow(d, 0.45);
   const PL = L, PR = W - R, PT = T, PB = T + PH;
