@@ -451,6 +451,7 @@ async function startTour() {
     { title: "Compare the trials", text: "See every trial side by side. Planned trials show predictions until you test them.", next: "Use my mix",
       enter: async () => { await analyzeQuiet(); at("compare"); }, target: () => $("#app .gridwrap") },
   ], {
+    hold: (on, quiet) => { frozen = on; if (!on && !quiet && S.mix) render(); },
     onEnd: () => {
       Tour.mark(TOUR_KEY);
       clearTimeout(changed._s); clearTimeout(changed._a); clearTimeout(runForward._t); clearTimeout(liveUpdate._t);
@@ -564,7 +565,9 @@ function updateTabs() {
   fillGuide($("#guide"));
 }
 
+let frozen = false;  // the walkthrough holds the page still while it prepares the next step
 function render() {
+  if (frozen) return;
   S.refresh = null; S.beforeAnalyze = null;
   const app = $("#app"); app.innerHTML = "";
   updateTopbar();

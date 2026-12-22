@@ -586,8 +586,6 @@ table.grid input.slip { border-color: var(--bad); background: var(--bad-soft); }
 .tour-skip { background: none; border: 0; padding: 6px 2px; color: var(--navy); font: 500 14px var(--sans); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .tour-title { margin: 2px 0 4px; font: 700 20px/1.25 var(--display); color: var(--navy); text-transform: none; letter-spacing: 0; }
 .tour-text { margin: 0 0 14px; font-size: 15px; line-height: 1.45; text-wrap: balance; }
-.tour-box.busy .tour-text::before { content: ""; display: inline-block; width: 13px; height: 13px; margin: 0 8px -2px 0; border: 2px solid var(--navy-line); border-top-color: var(--navy); border-radius: 50%; animation: tourspin .8s linear infinite; }
-@keyframes tourspin { to { transform: rotate(360deg); } }
 .tour-row { display: flex; align-items: center; gap: 8px; }
 .tour-dots { display: flex; gap: 6px; flex: 1; }
 .tour-dots i { width: 9px; height: 9px; border-radius: 50%; background: var(--rule); }
@@ -601,4 +599,3 @@ table.grid input.slip { border-color: var(--bad); background: var(--bad-soft); }
 .tour-arrow.up { display: block; top: -6px; left: 34px; } .tour-arrow.dn { display: block; bottom: -6px; left: 34px; }
 .tour-arrow.lt { display: block; left: -6px; top: 26px; } .tour-arrow.rt { display: block; right: -6px; top: 26px; }
 @media (max-width: 719px) { .tour-box { width: calc(100vw - 24px); } }
-@media (prefers-reduced-motion: reduce) { .tour-box.busy .tour-text::before { animation: none; } }
